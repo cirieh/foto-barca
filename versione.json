@@ -1,14 +1,14 @@
 {
- "versione": "0.7.0",
- "codice": 7,
- "file": "Foto_barca_0.7.0.apk",
- "sha256": "69fb8aeb9123a3d1226f4a7bc14d13cc0be477d14ebac4af586b04ac33003ab3",
+ "versione": "0.7.1",
+ "codice": 8,
+ "file": "Foto_barca_0.7.1.apk",
+ "sha256": "20f782b95f7e2ad6f27bf7d63fcf5a7d5fb0477d205bf8a5d9841c0f2dfc0c46",
  "byte": 120167,
  "novita": {
-  "it": "Aggiornamenti dall'app.",
-  "en": "Updates from within the app.",
-  "fr": "Mises à jour depuis l'application.",
-  "de": "Updates direkt in der App.",
-  "es": "Actualizaciones desde la aplicación."
+  "it": "Versione di prova dell'aggiornamento: non cambia nulla nell'uso.",
+  "en": "Test of the update: nothing changes in use.",
+  "fr": "Test de la mise à jour : rien ne change à l'utilisation.",
+  "de": "Test des Updates: An der Bedienung ändert sich nichts.",
+  "es": "Prueba de la actualización: no cambia nada en el uso."
  }
 }
