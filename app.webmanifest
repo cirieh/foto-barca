@@ -1,0 +1,1 @@
+{"name": "Fotografa la barca", "short_name": "Foto barca", "lang": "it", "start_url": "./", "display": "standalone", "background_color": "#ffffff", "theme_color": "#005c69", "icons": [{"src": "icona-192.png", "sizes": "192x192", "type": "image/png"}, {"src": "icona.svg", "sizes": "any", "type": "image/svg+xml"}]}

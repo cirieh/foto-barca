@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fotografa la barca</title>
+<meta name="theme-color" content="#005c69">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="icona.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icona-192.png">
+<link rel="stylesheet" href="stile.css">
+</head>
+<body>
+<noscript><p class="schermo">Per usare questa pagina serve JavaScript.</p></noscript>
+
+<section class="schermo" id="inizio" hidden>
+  <select id="lingua" aria-label="Lingua"><option value="it">Italiano</option><option value="en">English</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option></select>
+  <svg class="disegno" viewBox="0 0 600 250" role="img" aria-label="Coperta di una barca vista dall'alto con quattro fogli appoggiati">
+    <path d="M30 60Q30 40 50 38Q330 10 575 125Q330 240 50 212Q30 210 30 190Z" fill="#005c69"/>
+    <path d="M52 68Q52 58 62 57Q330 38 530 125Q330 212 62 193Q52 192 52 182Z" fill="#e3f0f1"/>
+    <path d="M70 84h112a10 10 0 0 1 10 10v62a10 10 0 0 1-10 10H70z" fill="#fff" stroke="#005c69" stroke-width="3"/>
+    <g fill="#fff" stroke="#0b1f24" stroke-width="3"><path d="M95 104h38v42H95zM225 66h38v44h-38zM245 146l38-6 6 43-38 6zM372 102l40 5-5 41-40-5z"/></g>
+    <g fill="#0b1f24" font-family="system-ui,sans-serif" font-weight="800" font-size="24" text-anchor="middle"><text x="114" y="134">A</text><text x="244" y="97">B</text><text x="267" y="173">C</text><text x="390" y="134">D</text></g>
+  </svg>
+  <h1 id="saluto">Fotografa la barca</h1>
+  <p id="pInizio">Il telefono ti dice dove metterti e scatta da solo quando sei fermo. Alla fine controlla che non manchi niente.</p>
+  <p class="nota">Le foto restano sul tuo telefono finché non le mandi tu.</p>
+  <div class="fondo"><button class="si" id="bInizia">Comincia</button><button id="bRiprendi" hidden>Riprendi da dove eri</button><button class="testo" id="bScopo" hidden>Calibra questo telefono</button></div>
+  <div class="versione"><p id="nAggiorna" role="status" hidden></p><button class="testo" id="bAggiorna" hidden>Controlla aggiornamenti</button><p class="nota" id="nVersione"></p></div>
+</section>
+
+<section class="schermo" id="fogli" hidden>
+  <ol class="passi"><li class="fatto"></li><li></li><li></li><li></li></ol>
+  <h1 id="tFogli">Quali fogli hai messo?</h1>
+  <p id="pFogli">Tocca le lettere dei fogli che sono attaccati alla barca. Solo quelle: per le altre ti chiederei foto impossibili.</p>
+  <div class="lettere" id="lettere" role="group" aria-label="Lettere dei fogli"></div>
+  <label id="lBarca">Nome della barca o tuo<input id="barca" autocomplete="off" maxlength="60"></label>
+  <label id="lTel" style="margin-top:14px" hidden>Modello del telefono<input id="telefono" autocomplete="off" maxlength="40" placeholder="Per esempio iPhone 15"><span class="nota" style="font-weight:400">Su iPhone è in Impostazioni, Generali, Info. Se non lo sai, lascia vuoto.</span></label>
+  <div class="fondo"><p class="nota" id="nFogli" role="status"></p><button class="si" id="bFogli">Avanti</button></div>
+</section>
+
+<section class="schermo" id="prepara" hidden>
+  <ol class="passi"><li class="fatto"></li><li class="fatto"></li><li></li><li></li></ol>
+  <h1>Prima di scattare</h1>
+  <p data-per="calibra" hidden>Appoggia il foglio su un tavolo e mettiti sopra col telefono in orizzontale. Sullo schermo vedi una sagoma: muovi il telefono finché il foglio la riempie, e la foto parte da sola.</p>
+  <div id="esempio" aria-hidden="true" hidden></div>
+  <ul class="voci">
+    <li data-per="calibra" hidden><b>Il foglio è piatto e rigido</b>Incollato su cartone spesso, forex o vetro: se fa onda, la calibrazione è sbagliata.</li>
+    <li data-per="calibra" hidden><b>A3 o A4: vanno bene tutti e due</b>Non serve indicarlo. Se puoi scegli A3: lo riprendi da più lontano, come i fogli sulla barca.</li>
+    <li data-per="calibra" hidden><b>Luce uniforme, niente riflessi</b>Meglio vicino a una finestra, senza flash.</li>
+    <li data-per="barca"><b>I fogli sono piatti e ben attaccati</b>Da adesso non si toccano più. Se uno si sposta, lascialo dov'è e premi «Ho urtato un foglio».</li>
+    <li data-per="barca"><b>Niente ombre nette e niente riflessi sui fogli</b>Meglio cielo coperto, o la barca tutta all'ombra.</li>
+    <li><b>L'obiettivo del telefono è pulito</b>Basta un panno. Non usare lo zoom.</li>
+    <li data-per="barca"><b>La coperta è libera</b>Togli cime, cuscini e borse.</li>
+  </ul>
+  <p class="avviso" data-per="barca">Guarda dove metti i piedi: fermati, poi guarda lo schermo.</p>
+  <div class="fondo"><p class="nota" id="eCamera" role="alert" hidden></p><button class="si" id="bCamera">Apri la fotocamera</button><button class="testo" id="bNativa">La fotocamera non si apre?</button></div>
+</section>
+
+<section id="camera" hidden>
+  <video id="video" playsinline muted autoplay></video><canvas id="sopra"></canvas>
+  <div class="barra" role="progressbar" aria-label="Foto fatte" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+  <div class="istr" id="istr"><svg class="freccia" id="freccia" viewBox="0 0 48 48" hidden aria-hidden="true"><path d="M24 4 42 24H31v20H17V24H6z" fill="currentColor"/></svg><div><strong role="status"></strong><span></span></div></div>
+  <div class="pianta" aria-hidden="true"></div>
+  <button id="dati" aria-label="Dettagli delle foto"></button>
+  <div class="lato">
+    <button class="testo salta">Qui non posso</button>
+    <button class="mini urtato" data-per="barca">Ho urtato un foglio</button>
+    <button id="scatta" aria-label="Scatta una foto"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="42" fill="none" stroke="#fff" stroke-width="7"/><circle id="anello" cx="46" cy="46" r="42" fill="none" stroke="#38d6c4" stroke-width="7" stroke-dasharray="264" stroke-dashoffset="264" transform="rotate(-90 46 46)"/><circle cx="46" cy="46" r="32" fill="#fff"/></svg></button>
+    <button class="mini avanti">Ho finito</button>
+  </div>
+  <div id="lampo"></div>
+  <div id="gira"><svg viewBox="0 0 120 80" aria-hidden="true"><rect x="8" y="12" width="104" height="56" rx="9" fill="none" stroke="#fff" stroke-width="6"/><circle cx="98" cy="40" r="4" fill="#fff"/></svg><h1>Gira il telefono in orizzontale</h1><p>Tutte le foto vanno fatte così. Se lo schermo non ruota, togli il blocco della rotazione.</p><button class="esci">Torna indietro</button></div>
+</section>
+
+<section class="schermo" id="nativa" hidden>
+  <ol class="passi"><li class="fatto"></li><li class="fatto"></li><li class="fatto"></li><li></li></ol>
+  <div class="istr"><svg class="freccia" viewBox="0 0 48 48" hidden aria-hidden="true"><path d="M24 4 42 24H31v20H17V24H6z" fill="currentColor"/></svg><div><strong role="status"></strong><span></span></div></div>
+  <div class="pianta" aria-hidden="true"></div>
+  <p class="nota" id="nNativa">Telefono in orizzontale, niente zoom, fermo quando scatti.</p>
+  <div class="fondo"><label class="bottone si">Fai la foto<input type="file" id="scattoNativo" accept="image/jpeg,image/*" capture="environment"></label><button class="salta">Qui non posso</button><button class="testo" id="bFotoNativa">Foto fatte e dettagli</button><button class="testo urtato" data-per="barca">Ho urtato un foglio</button><button class="testo avanti">Ho finito</button></div>
+</section>
+
+<section class="schermo" id="manca" hidden>
+  <h1>Manca ancora qualcosa</h1>
+  <ul class="voci" id="lManca"></ul>
+  <p>Senza queste foto le misure in quella zona non sono sicure.</p>
+  <div class="fondo"><button class="si" id="bTorna">Torna a fotografare</button><button id="bComunque">Vai avanti lo stesso</button></div>
+</section>
+
+<section class="schermo" id="mosso" hidden>
+  <h1 id="tMosso"></h1>
+  <p><strong>Non rimetterlo a posto.</strong> Lascialo dov'è adesso, controlla che sia ben attaccato e continua: ti chiederò solo le foto che servono.</p>
+  <div class="lettere" id="lMosso" role="group" aria-label="Foglio spostato"></div>
+  <p class="nota" id="nMosso"></p>
+  <div class="fondo"><button class="si" id="bMosso">Sì, si è mosso</button><button id="bFermo">No, è fermo</button></div>
+</section>
+
+<section class="schermo" id="misure" hidden>
+  <ol class="passi"><li class="fatto"></li><li class="fatto"></li><li class="fatto"></li><li class="fatto"></li></ol>
+  <h1>Due misure col metro</h1>
+  <p>Servono a controllare che tutto torni. Misura in linea retta, dalla croce al centro di un foglio alla croce dell'altro, col metro ben teso.</p>
+  <div id="lMisure"></div>
+  <div class="fondo"><p class="nota" id="eMisure" role="alert"></p><button class="si" id="bMisure">Avanti</button><button class="testo" id="bSenza">Non ho un metro</button></div>
+</section>
+
+<section class="schermo" id="fine" hidden>
+  <h1 id="tFine"></h1>
+  <p class="avviso" id="aFine"><strong>Lascia i fogli dove sono.</strong> Toglili solo quando ti confermiamo che le foto vanno bene.</p>
+  <ul class="voci" id="lFine"></ul>
+  <div class="fondo"><p class="nota" id="eFine" role="status"></p><button class="si" id="bManda">Manda le foto</button><button id="bSalva">Salva sul telefono</button><button id="bFotoFine">Foto fatte e dettagli</button><button class="testo" id="bAncora">Fai altre foto</button><button class="testo" id="bCancella">Cancella tutto e ricomincia</button></div>
+</section>
+
+<section class="schermo" id="foto" hidden>
+  <h1>Foto fatte</h1>
+  <p id="pFoto"></p>
+  <p class="nota" id="nTelefono"></p>
+  <div class="galleria" id="lFoto"></div>
+  <div class="fondo"><button class="si" id="bFotoIndietro">Torna indietro</button></div>
+</section>
+
+<section class="schermo" id="scheda" hidden>
+  <h1 id="tScheda"></h1>
+  <img id="iScheda" alt="">
+  <dl id="lScheda"></dl>
+  <p class="nota" id="nScheda">Il telefono non ha lasciato nella foto i dati di scatto (tempo, ISO, focale).</p>
+  <table id="fScheda"><thead><tr><th>Foglio</th><th>Distanza</th><th>Angolo</th><th>1 pixel</th><th>Nitidezza</th></tr></thead><tbody id="cScheda"></tbody></table>
+  <div class="fondo"><div class="coppia"><button id="bPrima">Precedente</button><button id="bDopo">Successiva</button></div><button class="si" id="bElenco">Tutte le foto</button></div>
+</section>
+
+<script src="lingue.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
