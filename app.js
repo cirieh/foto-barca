@@ -1,36 +1,53 @@
 /* Ripresa guidata: schermate, fotocamera, archivio sul telefono, invio. La logica e' in core.js. */
 "use strict";
 {
-const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.7", tr = Lingue.tr;
+const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.13", tr = Lingue.tr;
 const ponte = window.Ponte || null;                // presente solo nell'app Android (android/): permessi, schermo, salvataggio e invio
-const SCHERMI = ["inizio", "fogli", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda"];
+const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati"];
 const BORDI = [["prua", "Vai a prua (davanti)"], ["dritta", "Vai sul lato destro"], ["poppa", "Vai a poppa (dietro)"], ["sinistra", "Vai sul lato sinistro"]];
 const PER_BORDO = 2, LATO_VIVO = 1280, LATO_FOTO = 1600, FERMO_MS = 450;
 const OBIETTIVO = {
   grandangolo: ["Obiettivo sbagliato", "È il grandangolo: porta lo zoom su 1x."], zoom: ["Zoom inserito", "Porta lo zoom su 1x e rifai la foto."],
   diverso: ["Obiettivo diverso dalle altre foto", "Usa sempre lo stesso, con lo zoom su 1x."], telefono: ["Foto di un altro telefono", "Tutte le foto vanno fatte con lo stesso telefono."],
 };
+let lente = null, carta = null;                // lente: focale misurata dai fogli finora; carta: controllo della stampa in corso
 let rif = [], rifiuti = 0;                     // marker delle ultime foto buone, per riconoscere un cambio di obiettivo
 let st = null, sv = null, modo = "viva";      // st: stato salvato, sv: Survey ricostruito dalle foto
 
 // ------------------------------------------------------------------ archivio sul telefono (sopravvive a chiusure e chiamate)
 const db = {
-  open() { return this._p || (this._p = new Promise((ok, no) => { const r = indexedDB.open("ripresa", 1); r.onupgradeneeded = () => { r.result.createObjectStore("foto", { keyPath: "n" }); r.result.createObjectStore("stato"); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); })); },
-  async do(store, mode, fn) { const d = await this.open(); return new Promise((ok, no) => { const t = d.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error); }); },
-  put: (o) => db.do("foto", "readwrite", (s) => s.put(o)),
-  all: () => db.do("foto", "readonly", (s) => s.getAll()),
-  one: (n) => db.do("foto", "readonly", (s) => s.get(n)),
-  state: () => db.do("stato", "readonly", (s) => s.get("st")),
-  save: () => db.do("stato", "readwrite", (s) => s.put(st, "st")),
-  async clear() { await db.do("foto", "readwrite", (s) => s.clear()); await db.do("stato", "readwrite", (s) => s.clear()); },
+  open() {
+    return this._p || (this._p = new Promise((ok, no) => {
+      const r = indexedDB.open("ripresa", 2);
+      r.onupgradeneeded = (e) => {
+        const d = r.result, t = r.transaction; d.createObjectStore("lavori", { keyPath: "id" }); const scatti = d.createObjectStore("scatti", { keyPath: ["s", "n"] });
+        if (e.oldVersion !== 1) return;                  // fino alla 0.7 c'era un lavoro solo: diventa il primo della lista
+        t.objectStore("stato").get("st").onsuccess = (q) => {
+          const v = q.target.result; if (!v || !v.n) { d.deleteObjectStore("foto"); d.deleteObjectStore("stato"); return; }
+          v.id = Date.parse(v.creato) || Date.now(); v.modificato = v.modificato || v.creato; t.objectStore("lavori").put(v);
+          t.objectStore("foto").openCursor().onsuccess = (k) => { const c = k.target.result; if (c) { scatti.put({ ...c.value, s: v.id }); c.continue(); } else { d.deleteObjectStore("foto"); d.deleteObjectStore("stato"); } };
+        };
+      };
+      r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); ok(r.result); }; r.onerror = () => no(r.error);
+    }));
+  },
+  async do(store, mode, fn) { const d = await this.open(); return new Promise((ok, no) => { const t = d.transaction(store, mode, { durability: mode === "readwrite" ? "strict" : "default" }), r = fn(t.objectStore(store)); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error); }); },
+  put: (o) => db.do("scatti", "readwrite", (s) => s.put(Object.assign(o, { s: st.id }))),
+  all: (id = st.id) => db.do("scatti", "readonly", (s) => s.getAll(IDBKeyRange.bound([id, 1], [id, []]))),
+  carte: (id = st.id) => db.do("scatti", "readonly", (s) => s.getAll(IDBKeyRange.bound([id, -9], [id, 0]))),         // foto del controllo della stampa: numeri negativi, fuori dal rilievo
+  prima: (id) => db.do("scatti", "readonly", (s) => s.openCursor(IDBKeyRange.bound([id, 1], [id, []]))).then((c) => c && c.value),
+  lavori: () => db.do("lavori", "readonly", (s) => s.getAll()),
+  save: () => { st.modificato = new Date().toISOString(); return db.do("lavori", "readwrite", (s) => s.put(st)); },
+  async togli(id) { await db.do("scatti", "readwrite", (s) => s.delete(IDBKeyRange.bound([id], [id, []]))); await db.do("lavori", "readwrite", (s) => s.delete(id)); },
 };
-const nuovo = () => ({ barca: "", fogli: [], bordo: 0, bordoFoto: 0, tappa: "fogli", w: 0, h: 0, verso: null, misure: [], senzaMetro: false, salti: {}, n: 0, metodo: "", spostati: [], fermi: [], viste: 12, telefono: "", creato: new Date().toISOString() });
+const nuovo = () => ({ id: Date.now(), barca: "", modello: "", anno: "", email: "", lente: "", fogli: [], auto: true, confermati: false, ancora: false, tolti: [], target: [], bordo: 0, bordoFoto: 0, tappa: "fogli", w: 0, h: 0, verso: null, misure: [], stampa: null, senzaMetro: false, salti: {}, n: 0, metodo: "", spostati: [], fermi: [], viste: 12, telefono: "", creato: new Date().toISOString() });
 
 /** Rilievo di una barca oppure calibrazione del telefono: stesso percorso, richieste diverse. */
-const calibra = () => st.scopo === "calibra", crea = () => (calibra() ? new C.Calib() : new C.Survey(st.fogli)), vedi = (m, w, h) => (calibra() ? C.boardIn(m, w, h) : C.sheetsIn(m, w, h));
+const calibra = () => st.scopo === "calibra", crea = () => (calibra() ? new C.Calib() : new C.Survey(st.fogli, st)), vedi = (m, w, h) => (calibra() ? C.boardIn(m, w, h) : C.sheetsIn(m, w, h));
 function show(id) {
+  document.querySelectorAll(".avanti").forEach((b) => { b.textContent = carta ? tr("Torna indietro") : tr("Ho finito"); });
   for (const s of SCHERMI) $(s).hidden = s !== id;
-  if (id !== "camera") viva.stop();
+  if (id !== "camera") viva.stop(); if (id === "prepara") { carta = null; obiettivo(); }
   if (ponte) ponte.fotocamera(id === "camera");
   scrollTo(0, 0);
 }
@@ -61,7 +78,7 @@ const mediana = (L) => { L = [...L].sort((a, b) => a - b); return L.length ? L[M
 /** Nitidezza della foto: su al piu' 4 marker sparsi. */
 const nitidezza = (bmp, markers, k) => { const step = Math.max(1, Math.floor(markers.length / 4)); return mediana(markers.filter((_, i) => i % step === 0).slice(0, 4).map((m) => bordoDi(bmp, m, k))); };
 /** E foglio per foglio: dice se il fuoco e' caduto su uno solo. */
-const nitidezzaFogli = (bmp, markers, k, views) => Object.fromEntries(Object.keys(views).filter((l) => l !== "#").map((l) => { const m = markers.filter((q) => C.letterOf(q.id) === l), b = mediana([m[0], m[m.length >> 1], m.at(-1)].map((q) => bordoDi(bmp, q, k))); return [l, isFinite(b) ? Math.round(b * 10) / 10 : null]; }));
+const nitidezzaFogli = (bmp, markers, k, views) => Object.fromEntries(Object.keys(views).filter((l) => l !== "#").map((l) => { const m = markers.filter((q) => (C.letterOf(q.id) || "ID" + q.id) === l), b = mediana([m[0], m[m.length >> 1], m.at(-1)].map((q) => bordoDi(bmp, q, k))); return [l, isFinite(b) ? Math.round(b * 10) / 10 : null]; }));
 const miniatura = (bmp) => { const w = 480, h = Math.round(w * bmp.height / bmp.width), t = tela(w, h), g = t.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(bmp, 0, 0, w, h); return new Promise((ok) => t.toBlob(ok, "image/jpeg", 0.8)); };
 const inJpeg = (src, w, h) => new Promise((ok, no) => { const t = tela(w, h); t.getContext("2d").drawImage(src, 0, 0); t.toBlob((b) => (b ? ok(b) : no(new Error("foto non salvata"))), "image/jpeg", 0.95); });
 
@@ -75,13 +92,13 @@ async function accetta(blob, verso, metodo, scatto = null) {
     if (bmp.height > bmp.width) return no(tr("Foto in verticale"), tr("Gira il telefono in orizzontale e rifalla."));
     if (st.w && (i.w !== st.w || i.h !== st.h)) return no(tr("Foto di misura diversa"), tr("Usa sempre la stessa fotocamera, senza zoom."));
     if (!i.exif && st.verso != null && verso != null && verso !== st.verso) return no(tr("Telefono capovolto"), tr("Giralo dall'altra parte, come nelle prime foto."));
-    const r = await cerca(bmp, bmp.width, bmp.height, LATO_FOTO), views = vedi(r.markers, r.w, r.h), good = sv.good(views);
+    const r = await cerca(bmp, bmp.width, bmp.height, LATO_FOTO), views = vedi(r.markers, r.w, r.h); scopri(views); const good = sv.good(views);
     const bordo = st.tappa === "bordo";
     if (calibra() && !sv.useful(views).length) return no(tr("Foglio tagliato o troppo piccolo"), tr("Deve entrare quasi tutto e restare fermo."), views);
-    if (!sv.known(views).length) return no(tr("Non vedo nessun foglio"), tr("Inquadra almeno un foglio e resta fermo: senza fogli la foto non si può usare."), views);
+    if (!calibra() && !sv.seen(views).length) return no(tr("Non vedo né fogli né target"), tr("Inquadrane almeno due insieme e resta fermo."), views);
     const lim = C.sharpLimit(i.w), lar = nitidezza(bmp, r.markers, r.k);
     if (lar > lim) return no(tr("Foto mossa"), tr("Resta fermo ancora un secondo."), views);
-    if (!bordo && !sv.useful(views).length) return no(good.length ? tr("Servono due fogli insieme") : tr("Fogli troppo piccoli o tagliati"), good.length ? tr("Fai un passo indietro.") : tr("Inquadrali interi, un po' più da vicino."), views);
+    if (!bordo && !sv.useful(views).length && !sv.goodT(views).length) return no(good.length || sv.targets.some((t) => views[t] && views[t].ok) ? tr("Servono almeno due cose insieme, fogli o target") : tr("Troppo piccoli o tagliati"), good.length || sv.targets.some((t) => views[t] && views[t].ok) ? tr("Fai un passo indietro.") : tr("Inquadrali interi, un po' più da vicino."), views);
     if (!bordo && !(sv.gain(views) > 0)) return no(calibra() ? tr("Non è la posizione richiesta") : tr("Questa vista c'è già"), calibra() ? tr(sv.goal().title) : "", views);
     // obiettivo: dati della foto se il telefono li lascia, e in ogni caso la prospettiva dei fogli
     const x = C.readExif(u8), foc = C.focal([r]), male = C.lensProblem({ r: foc, x }, { r: rif.length ? C.focal(rif) : null, x: st.exif || {} }, calibra() ? 0.4 : 0.2);
@@ -92,46 +109,53 @@ async function accetta(blob, verso, metodo, scatto = null) {
     const rec = { n: st.n + 1, blob, w: i.w, h: i.h, exif: i.exif, metodo, data, bordo: bordo ? BORDI[st.bordo][0] : "", nitidezza: Math.round(lar * 10) / 10, views, x, dubbio: male, fogli_nitidezza: nitidezzaFogli(bmp, r.markers, r.k, views), scatto, mini: await miniatura(bmp), marker: { w: r.w, h: r.h, markers: r.markers } };
     st.n = rec.n; st.w = i.w; st.h = i.h; if (st.verso == null) st.verso = verso; st.metodo = metodo;
     if (!st.exif && Object.keys(x).length) st.exif = x;
-    if (!male) rif = [...rif, rec.marker].slice(-6);
+    rec.focale = foc && foc.sigma < 0.3 ? { mm: Math.round(10 * C.eq(foc.f)) / 10, piu_meno: Math.round(10 * C.eq(foc.f) * foc.sigma) / 10 } : null; rec.qualita = i.exif || metodo !== "fotogramma" ? C.qualitaJpeg(u8) : 95; rec.camera = metodo === "app fotocamera" ? "" : (st.camera || {}).nome || "";
+    if (!male) { rif = [...rif, rec.marker].slice(-6); misuraLente(); }
     sv.add(views, { n: rec.n }); if (calibra()) rec.i = sv.shots.at(-1).i;
     else { const ff = C.focal(rif.length ? rif : [rec.marker]); rec.px = sv.shots.at(-1).px = male || !ff || !(ff.sigma < 0.1) ? {} : C.precise(r.markers, r.w, r.h, ff.f); }
     try { await db.put(rec); } catch (e) { sv.shots.pop(); st.n--; throw e; }
     if (bordo && ++st.bordoFoto >= PER_BORDO) prossimoBordo();
     else if (!bordo && sv.done()) st.tappa = dopoFogli();
-    await db.save();
+    st.mandato = ""; await db.save();
     if (navigator.vibrate) navigator.vibrate(60);
     const mosso = calibra() ? null : C.findMoved(sv.shots.map((s) => s.px), sv.since);      // gia' qui, finche' il cliente e' a bordo
     ultima = rec; return { ok: true, titolo: tr("Presa"), testo: "", views, mosso: mosso && !(st.fermi || []).includes(mosso.sheet) ? mosso : null };
   } finally { bmp.close(); }
 }
-const dopoFogli = () => (calibra() || st.bordo >= BORDI.length ? "misure" : "bordo");
+const misuraLente = () => { const r = rif.length ? C.focal(rif) : null; lente = r && r.sigma < 0.3 ? { mm: C.eq(r.f), tipo: C.lensType(r) } : null; };
+const dopoFogli = () => (calibra() ? "misure" : st.auto && !st.confermati ? "conferma" : st.bordo >= BORDI.length ? "misure" : "bordo");
+/** Aggiunge all'elenco i fogli che si vedono per la prima volta. Le sessioni nate prima della 0.9 tengono l'elenco scelto a mano. */
+function scopri(views, vivo) { if (calibra() || st.auto == null) return; const n = [...sv.discover(views, vivo), ...sv.discoverTargets(views, vivo)]; if (!n.length) return; st.fogli = [...sv.sheets]; st.target = [...sv.targets]; st.ancora = false; if (vivo) { if (navigator.vibrate) navigator.vibrate(25); db.save(); } }
+/** Finita una parte: apre la schermata che segue. Falso se si continua a fotografare. */
+const oltre = () => { if (st.tappa === "conferma") conferma(); else if (st.tappa === "misure") fineFoto(); else return false; return true; };
 /** Un foglio si e' mosso: da quella foto in poi vale come uno nuovo, e servono altre foto solo per lui. */
 let ultima = null, sospetto = null, pronto = null;
+const casella = (l, on) => `<button type="button" data-l="${l}"${C.isTarget(l) ? ` class="num" aria-label="${tr("Target {0}", C.label(l))}"` : ""} aria-pressed="${!!on}">${C.label(l)}</button>`;
 function chiediMosso(m) {
-  sospetto = m || null; $("tMosso").textContent = m ? tr("Il foglio {0} si è mosso?", m.sheet) : tr("Quale foglio si è mosso?");
+  sospetto = m || null; $("tMosso").textContent = m ? tr("Il foglio {0} si è mosso?", m.sheet) : sv.targets.length ? tr("Quale foglio o target si è mosso?") : tr("Quale foglio si è mosso?");
   $("nMosso").textContent = m ? tr("Tra la foto {0} e la {1} sembra aver cambiato posizione. Guardalo: la carta si è sollevata, o qualcuno l'ha urtato?", sv.shots[m.last].n, sv.shots[m.first].n) : tr("Tocca la sua lettera."); $("lMosso").hidden = !!m && m.sure;
-  const sc = m ? m.sheet : ""; $("lMosso").innerHTML = sv.sheets.map((l) => `<button type="button" aria-pressed="${l === sc}">${l}</button>`).join(""); $("bMosso").textContent = m ? tr("Sì, si è mosso") : tr("Avanti"); $("bMosso").disabled = !sc; $("bFermo").textContent = m ? tr("No, è fermo") : tr("Torna indietro"); show("mosso");
+  const sc = m ? m.sheet : ""; $("lMosso").innerHTML = [...sv.sheets, ...(m ? [] : sv.targets)].map((l) => casella(l, l === sc)).join(""); $("bMosso").textContent = m ? tr("Sì, si è mosso") : tr("Avanti"); $("bMosso").disabled = !sc; $("bFermo").textContent = m ? tr("No, è fermo") : tr("Torna indietro"); show("mosso");
 }
-$("lMosso").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; for (const x of $("lMosso").children) x.setAttribute("aria-pressed", x === b); $("bMosso").disabled = false; if (sospetto) $("tMosso").textContent = tr("Il foglio {0} si è mosso?", b.textContent); };
+$("lMosso").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; for (const x of $("lMosso").children) x.setAttribute("aria-pressed", x === b); $("bMosso").disabled = false; if (sospetto) $("tMosso").textContent = tr("Il foglio {0} si è mosso?", b.dataset.l); };
 $("bMosso").onclick = async () => {
-  const b = $("lMosso").querySelector("[aria-pressed=true]"); if (!b) return; const l = b.textContent, last = sospetto && sospetto.sheet === l ? sospetto.last : sospetto ? sospetto.last : sv.shots.length - 1;
+  const b = $("lMosso").querySelector("[aria-pressed=true]"); if (!b) return; const l = b.dataset.l, last = sospetto && sospetto.sheet === l ? sospetto.last : sospetto ? sospetto.last : sv.shots.length - 1;
   if (sv.shots.slice(0, last + 1).some((s) => s.views[l])) { st.spostati.push({ foglio: l, dopo: sv.shots[last].n }); sv.moved(l, last); st.salti = sv.skips; if (!sv.done()) st.tappa = "foto"; }
   st.misure = []; pronto = null; await db.save(); scattare();
 };
-$("bFermo").onclick = async () => { if (sospetto) { (st.fermi = st.fermi || []).push(sospetto.sheet); await db.save(); } if (st.tappa === "misure") fineFoto(); else scattare(); };
+$("bFermo").onclick = async () => { if (sospetto) { (st.fermi = st.fermi || []).push(sospetto.sheet); await db.save(); } if (!oltre()) scattare(); };
 function prossimoBordo() { st.bordoFoto = 0; if (++st.bordo >= BORDI.length) st.tappa = "misure"; }
 
 /** Istruzione corrente, sia dal vivo sia con l'app Fotocamera. */
 function istruzione(views) {
   if (st.tappa === "bordo") {
-    const t = tr(BORDI[st.bordo][1]), g = sv.good(views);
-    return { state: g.length ? "bordo" : "cerca", title: t, text: tr("Inquadra il bordo e almeno un foglio, poi scatta. Foto {0} di {1}.", st.bordoFoto + 1, PER_BORDO), bordo: true };
+    const t = tr(BORDI[st.bordo][1]), g = sv.items(views);
+    return { state: g.length ? "bordo" : "cerca", title: t, text: tr("Inquadra il bordo e almeno un foglio o due target, poi scatta. Foto {0} di {1}.", st.bordoFoto + 1, PER_BORDO), bordo: true };
   }
   return sv.instruction(views);
 }
 function salta() {
   if (st.tappa === "bordo") { prossimoBordo(); st.saltiBordo = (st.saltiBordo || 0) + 1; }
-  else { const g = sv.goal(ultime); if (g) { sv.skip(g); st.salti = sv.skips; } if (sv.done()) st.tappa = dopoFogli(); }
+  else { const g = sv.goal(ultime); if (g) { sv.skip(g); st.salti = sv.skips; st.ancora = !!sv.ancora; } if (sv.done()) st.tappa = dopoFogli(); }
   return db.save();
 }
 let ultime = {};
@@ -153,12 +177,13 @@ function disegnoVista(goal, fatte) {
 }
 function pianta(el, goal) {
   if (calibra()) { el.innerHTML = disegnoVista(goal, sv); return; }
-  const W = sv.map(), c = sv.counts(), pos = {}, L = sv.sheets, noti = L.filter((l) => W[l]);
-  noti.forEach((l) => { pos[l] = [W[l].t[0], -W[l].t[1]]; });
+  const W = sv.map(), c = sv.counts(), pos = {}, L = [...sv.sheets, ...sv.targets];
+  for (const l of L) { const t = C.isTarget(l) ? sv.spot(l) : W[l] && W[l].t; if (t) pos[l] = [t[0], -t[1]]; }
+  const noti = L.filter((l) => pos[l]);
   const xs = noti.map((l) => pos[l][0]), ys = noti.map((l) => pos[l][1]), x0 = Math.min(0, ...xs), y0 = Math.min(0, ...ys), lato = Math.max(900, Math.max(0, ...xs) - x0, Math.max(0, ...ys) - y0), k = 130 / lato;
-  const at = (l) => [32 + (pos[l][0] - x0) * k, 32 + (pos[l][1] - y0) * k], ignoti = L.filter((l) => !W[l]);
-  const H = Math.max(64, 64 + (Math.max(0, ...ys) - y0) * k), vuole = goal ? (goal.kind === "foglio" ? [goal.sheet] : [goal.a, goal.b]) : [];
-  const q = (l, x, y) => { const p = Math.min(1, c[l] / C.NEED), r = 15, on = vuole.includes(l); return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><rect x="${-r}" y="${-r}" width="30" height="30" rx="5" fill="#fff" stroke="${on ? "#d93a0b" : "#0b1f24"}" stroke-width="${on ? 4 : 2}"/><rect x="${-r + 2}" y="${r - 2 - 26 * p}" width="26" height="${26 * p}" rx="3" fill="#8fd3cd"/><text y="6.5" text-anchor="middle" font-size="19" font-weight="800" fill="#0b1f24" font-family="system-ui,sans-serif">${l}</text></g>`; };
+  const at = (l) => [32 + (pos[l][0] - x0) * k, 32 + (pos[l][1] - y0) * k], ignoti = L.filter((l) => !pos[l]);
+  const H = Math.max(64, 64 + (Math.max(0, ...ys) - y0) * k), vuole = goal ? (goal.kind === "foglio" ? [goal.sheet] : goal.kind === "legame" ? [goal.a, goal.b] : goal.kind === "target" ? [goal.target] : []) : [];
+  const q = (l, x, y) => { const t = C.isTarget(l), p = Math.min(1, c[l] / sv.need(l)), r = 15, on = vuole.includes(l); return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><rect x="${-r}" y="${-r}" width="30" height="30" rx="5" fill="#fff" stroke="${on ? "#d93a0b" : "#0b1f24"}" stroke-width="${on ? 4 : 2}"${t && !on ? ` stroke-dasharray="4 3"` : ""}/><rect x="${-r + 2}" y="${r - 2 - 26 * p}" width="26" height="${26 * p}" rx="3" fill="#8fd3cd"/><text y="${t ? 4.5 : 6.5}" text-anchor="middle" font-size="${t ? 13 : 19}" font-weight="800" fill="#0b1f24" font-family="system-ui,sans-serif">${C.label(l)}</text></g>`; };
   const righe = Math.ceil(ignoti.length / 6), leg = [], w = sv.weakLinks();
   for (const [i, a] of noti.entries()) for (const b of noti.slice(i + 1)) if (sv.shots.filter((s) => sv.good(s.views).includes(a) && sv.good(s.views).includes(b)).length >= C.MIN) leg.push([at(a), at(b)]);
   const h = noti.length ? H : 0;
@@ -185,14 +210,14 @@ const viva = {
       const f = this.max && this.max[0] / this.max[1];                 // cio' che si vede deve essere cio' che si fotografa: stesso formato, 4:3 su quasi tutti i telefoni
       if (f && Math.abs(f / (v.videoWidth / v.videoHeight) - 1) > 0.05) await t.applyConstraints({ width: { ideal: 1920 }, height: { ideal: Math.round(1920 / f) }, aspectRatio: { ideal: f } });
     } catch (e) { console.info("formato dell'anteprima", e.message); }
-    t.onended = () => { if (this.on) { errCamera(tr("La fotocamera si è chiusa. Riaprila: le foto già fatte ci sono ancora.")); show("prepara"); } };
+    t.onended = () => { if (this.on && carta) controllaStampa("foto"); else if (this.on) { errCamera(tr("La fotocamera si è chiusa. Riaprila: le foto già fatte ci sono ancora.")); show("prepara"); } };
     try { this.luce = await navigator.wakeLock.request("screen"); } catch { /* lo schermo puo' spegnersi */ }
     this.on = true; this.prev = null; this.da = 0; this.blocco = false; this.msg = null; this.ciclo();
   },
   /** Se il browser ha aperto un obiettivo diverso dal principale, passa a quello. I nomi si leggono solo dopo il permesso. */
   async principale() {
     try {
-      const devs = await navigator.mediaDevices.enumerateDevices(), voglio = C.pickCamera(devs), t = this.stream.getVideoTracks()[0];
+      const devs = await navigator.mediaDevices.enumerateDevices(), voglio = devs.find((d) => st.lente && d.deviceId === st.lente) || C.pickCamera(devs), t = this.stream.getVideoTracks()[0];
       st.camera = { disponibili: devs.filter((d) => d.kind === "videoinput").map((d) => d.label) };
       if (!voglio || voglio.label === t.label) return;
       t.stop(); const video = { width: { ideal: 3840 }, height: { ideal: 2160 } };
@@ -212,7 +237,7 @@ const viva = {
     return Object.keys(o).length ? o : null;
   },
   dati() {
-    const v = $("video"), s = this.impostazioni() || {}, L = [this.max ? tr("Foto fino a {0}", misura(...this.max)) : tr("Anteprima {0}", misura(v.videoWidth, v.videoHeight))];
+    const v = $("video"), s = this.impostazioni() || {}, L = [frase(), this.max ? tr("Foto fino a {0}", misura(...this.max)) : tr("Anteprima {0}", misura(v.videoWidth, v.videoHeight))];
     if (s.focusDistance) L.push(tr("Fuoco a {0} m", num(s.focusDistance, 1)));
     if (ultima) L.push(tr("Ultima: {0}, nitidezza {1}", misura(ultima.w, ultima.h), tr(C.sharpness(ultima.nitidezza, ultima.w))));
     const t = L.join("\n"); if ($("dati").textContent !== t) $("dati").textContent = t;
@@ -221,7 +246,7 @@ const viva = {
   async ciclo() {
     while (this.on) {
       const v = $("video"), t0 = performance.now();
-      if (!this.blocco && v.videoWidth > v.videoHeight && !document.hidden) {
+      if (!this.blocco && $("passo").hidden && v.videoWidth > v.videoHeight && !document.hidden) {
         const r = await cerca(v, v.videoWidth, v.videoHeight, LATO_VIVO); if (!this.on) break;
         if (!this.blocco) await this.passo(r, t0);
       }
@@ -229,9 +254,11 @@ const viva = {
     }
   },
   async passo(r, t) {
+    if (carta) return this.passoCarta(r, t);
     const views = vedi(r.markers, r.w, r.h), vel = this.prev ? C.speed(this.prev.markers, r.markers, (t - this.prev.t) / 1000, r.w) : null;
-    this.prev = { markers: r.markers, t }; ultime = views;
+    this.prev = { markers: r.markers, t }; ultime = views; scopri(views, true);
     const i = istruzione(views), fermo = vel != null && vel < C.STILL;
+    if (calibra() && i.goal && spiega(i.goal.i)) return;
     this.disegna(r, views, i); barra(); this.dati(); pianta($("camera").querySelector(".pianta"), i.goal);
     if (!fermo || i.state !== "fermo") this.da = 0; else if (!this.da) this.da = t;
     const q = this.da ? Math.min(1, (t - this.da) / FERMO_MS) : 0; $("anello").style.strokeDashoffset = 264 * (1 - q);
@@ -239,6 +266,17 @@ const viva = {
     else if (i.state === "cerca" && this.rot > 60) scrivi($("istr"), { title: tr("Più piano"), text: tr("Muovi il telefono lentamente.") });
     else scrivi($("istr"), i, i.state === "fermo" ? "fermo" : "");
     if (q >= 1 && !(this.msg && t < this.msg.fino)) await this.scatta();
+  },
+  /** Come passo(), per il foglio su un piano: si vede solo il contorno e la distanza giusta. */
+  async passoCarta(r, t) {
+    const views = C.sheetsIn(r.markers, r.w, r.h), vel = this.prev ? C.speed(this.prev.markers, r.markers, (t - this.prev.t) / 1000, r.w) : null; this.prev = { markers: r.markers, t };
+    const i = C.guidaCarta(views, carta.map((q) => q.cam), r.w, r.h), fermo = vel != null && vel < C.STILL, v = views[i.l];
+    const c = $("sopra"); if (c.width !== r.w || c.height !== r.h) { c.width = r.w; c.height = r.h; } const g = c.getContext("2d"), f = 0.76 * r.w; g.clearRect(0, 0, r.w, r.h);
+    if (v) { g.lineWidth = r.w / 180; g.strokeStyle = i.state === "fermo" ? "#38d6c4" : "#ff6a3d"; g.beginPath(); [[-105, 148.5], [105, 148.5], [105, -148.5], [-105, -148.5]].forEach(([x, y], k) => { const p = v.T.R.map((q, j) => q[0] * x + q[1] * y + v.T.t[j]); g[k ? "lineTo" : "moveTo"](r.w / 2 + f * p[0] / p[2], r.h / 2 + f * p[1] / p[2]); }); g.closePath(); g.stroke(); }
+    if (!fermo || i.state !== "fermo") this.da = 0; else if (!this.da) this.da = t;
+    const q = this.da ? Math.min(1, (t - this.da) / FERMO_MS) : 0, avviso = this.msg && t < this.msg.fino; $("anello").style.strokeDashoffset = 264 * (1 - q);
+    if (avviso) scrivi($("istr"), this.msg, this.msg.cls); else scrivi($("istr"), i, i.state === "fermo" ? "fermo" : "");
+    if (q >= 1 && !avviso) await this.scatta();
   },
   async prendi() {                                  // foto a piena risoluzione se il telefono la da', altrimenti il fotogramma
     const v = $("video"), frame = () => inJpeg(v, v.videoWidth, v.videoHeight);
@@ -256,10 +294,11 @@ const viva = {
     try {
       const verso = this.verso(), impo = this.impostazioni(), [b, metodo] = await this.prendi(); void $("lampo").offsetWidth; $("lampo").classList.add("on");
       scrivi($("istr"), { title: tr("Controllo la foto"), text: "" }, "fermo");
-      const r = await accetta(b, verso, metodo, impo); if (!this.on) return;
+      const r = carta ? await accettaCarta(b, metodo) : await accetta(b, verso, metodo, impo); if (!this.on) return;
       this.msg = { title: r.titolo, text: r.testo, cls: r.ok ? "fermo" : "errore", fino: performance.now() + (r.ok ? 500 : 2200) };
+      if (carta) return carta.length >= C.CARTA_FOTO ? fineCarta() : undefined;
       if (r.mosso) return chiediMosso(r.mosso);
-      if (r.ok && st.tappa === "misure") return fineFoto();
+      if (r.ok && oltre()) return;
       if (r.ok && Math.max(st.w, st.h) < 3000 && !st.avvisatoRis) { st.avvisatoRis = true; await db.save(); show("prepara"); errCamera(tr("Da qui il telefono scatta solo a {0}x{1}: poco per misurare bene. Meglio usare la sua app Fotocamera: ti guido lo stesso.", st.w, st.h), true); }
     } catch (e) { console.error(e); this.msg = { title: tr("Scatto non riuscito"), text: piena(e) ? tr("La memoria del telefono è piena.") : tr("Riprova."), cls: "errore", fino: performance.now() + 2500 }; }
     finally { this.blocco = false; this.prev = null; const v = $("video"); if (this.on && v.paused) v.play().catch(() => {}); }
@@ -282,9 +321,9 @@ const viva = {
     }
     const f = 0.76 * r.w, pr = (T, x, y) => { const p = T.R.map((q, i) => q[0] * x + q[1] * y + T.t[i]); return [r.w / 2 + f * p[0] / p[2], r.h / 2 + f * p[1] / p[2]]; };
     for (const l in views) {
-      const T = views[l].T, P = [[-100, 142], [100, 142], [100, -142], [-100, -142]].map(([x, y]) => pr(T, x, y)), mio = sv.sheets.includes(l);
-      g.strokeStyle = !mio ? "#999" : views[l].ok ? (n[l] >= C.NEED ? "#0fa596" : "#0b1f24") : "#d93a0b"; g.beginPath(); P.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.closePath(); g.stroke();
-      const [x, y] = pr(T, 0, 0), s = r.w / 20; g.fillStyle = "#0b1f24"; g.fillRect(x - s / 2, y - s / 2, s, s); g.fillStyle = "#fff"; g.fillText(l, x, y + 1);
+      const T = views[l].T, a = C.isTarget(l), u = a ? 0.62 * views[l].mm : 0, P = (a ? [[-u, u], [u, u], [u, -u], [-u, -u]] : [[-100, 142], [100, 142], [100, -142], [-100, -142]]).map(([x, y]) => pr(T, x, y)), mio = sv.sheets.includes(l) || sv.targets.includes(l);
+      g.strokeStyle = !mio ? "#999" : views[l].ok ? (n[l] >= sv.need(l) ? "#0fa596" : "#0b1f24") : "#d93a0b"; g.beginPath(); P.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.closePath(); g.stroke();
+      const [x, y] = pr(T, 0, 0), s = r.w / 20, sy = a ? Math.min(...P.map((p) => p[1])) - s * 0.6 : y; g.fillStyle = "#0b1f24"; g.fillRect(x - s * (a ? 0.8 : 0.5), sy - s / 2, s * (a ? 1.6 : 1), s); g.fillStyle = "#fff"; g.fillText(C.label(l), x, sy + 1);      // il numero sta sopra: il target e' piccolo
     }
   },
 };
@@ -292,39 +331,104 @@ const piena = (e) => /quota/i.test(e && (e.name + e.message));
 function barra() { const q = calibra() ? sv.progress() : st.tappa === "bordo" ? 0.8 + 0.2 * (st.bordo * PER_BORDO + st.bordoFoto) / (BORDI.length * PER_BORDO) : 0.8 * sv.progress(), b = $("camera").querySelector(".barra"); b.firstElementChild.style.width = 100 * q + "%"; b.setAttribute("aria-valuenow", Math.round(100 * q)); }
 function errCamera(t, nativa) { $("eCamera").hidden = !t; $("eCamera").textContent = t || ""; $("bNativa").className = nativa ? "si" : "testo"; $("bNativa").textContent = nativa ? tr("Usa l'app Fotocamera") : tr("La fotocamera non si apre?"); $("bCamera").className = nativa ? "" : "si"; }
 
+// ------------------------------------------------------------------ quale obiettivo si usa
+const TIPI = { principale: "Principale (1x)", grandangolo: "Grandangolo (0,6x)", zoom: "Teleobiettivo", altro: "Fotocamera combinata: cambia obiettivo da sola", "": "Fotocamera posteriore" };
+/** Fotocamere posteriori come le elenca il browser. I nomi ci sono solo dopo il permesso; la focale solo nell'app Android. */
+async function lenti() {
+  const D = navigator.mediaDevices && navigator.mediaDevices.enumerateDevices ? (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === "videoinput" && d.label) : [], scelta = C.pickCamera(D), F = fotocamere();
+  return D.filter((d) => !/front|anterior|user|frontal|avant|vorder/i.test(d.label)).map((d) => {
+    const n = (/camera2? ?(\d+)/i.exec(d.label) || [])[1], f = F.find((q) => q.id === n), eq = f ? f.eq : null, tipo = C.tipoLente(d.label, eq) || (scelta && scelta.deviceId === d.deviceId ? "principale" : "");
+    return { id: d.deviceId, nome: d.label, eq, tipo, auto: !!scelta && scelta.deviceId === d.deviceId };
+  });
+}
+/** Il giudizio che conta e' quello misurato: i fogli hanno misure note, quindi ogni foto dice da sola con che focale e' stata fatta. */
+const frase = () => (!lente ? tr("Obiettivo: lo controllo dalla prima foto inclinata") : lente.tipo === "principale" ? tr("Obiettivo principale, {0} mm: giusto", num(lente.mm)) : lente.tipo === "incerto" ? tr("Obiettivo da confermare, circa {0} mm", num(lente.mm)) : tr("Obiettivo sbagliato: {0} mm", num(lente.mm)));
+async function obiettivo(apri = false) {
+  const L = await lenti(), usata = L.find((q) => q.id === st.lente) || L.find((q) => q.auto) || L.find((q) => q.nome === (st.camera || {}).nome) || (L.length === 1 ? L[0] : null), via = sv.shots.length > 0;
+  $("nObiettivo").textContent = lente ? `${frase()}. ${tr("L'ho misurato dai fogli nelle foto.")}` : usata && usata.tipo === "principale" ? tr("Uso quello principale (1x), il più preciso. Lo ricontrollo in ogni foto e ti avviso se cambia.") : tr("Scelgo da solo quello principale (1x), il più preciso. Lo ricontrollo in ogni foto e ti avviso se cambia.");
+  $("lObiettivo").hidden = !apri || !L.length; $("bObiettivo").hidden = apri && !!L.length; if (!apri) return;
+  if (!L.length) { $("nObiettivo").textContent = tr("Il telefono non mi dice quali obiettivi ha. Li controllo comunque dalle foto."); return; }
+  $("lObiettivo").replaceChildren(...L.map((q) => {
+    const b = document.createElement("button"), t = document.createElement("span"), male = q.tipo === "grandangolo" || q.tipo === "zoom", mia = usata && usata.id === q.id; b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(!!mia));
+    b.append(`${tr(TIPI[q.tipo])}${q.eq ? `, ${num(q.eq)} mm` : ""}`, t); t.textContent = male ? tr("Non va bene per misurare: deforma o inquadra troppo poco.") : mia ? (q.auto ? tr("In uso, scelto da solo") : tr("In uso, scelto da te")) : via ? tr("Non si può cambiare a metà: tutte le foto vanno fatte con lo stesso.") : q.nome;
+    b.disabled = male || (via && !mia); b.onclick = async () => { st.lente = q.auto ? "" : q.id; await db.save(); obiettivo(true); }; return b;
+  }));
+}
+$("bObiettivo").onclick = async () => {
+  if (!(await lenti()).length) try { const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" } } }); s.getTracks().forEach((t) => t.stop()); } catch { /* lo dice obiettivo() */ }
+  obiettivo(true);
+};
+
 async function apriViva() {
-  modo = "viva"; errCamera(""); $("bCamera").disabled = true; show("camera"); $("camera").classList.toggle("calibra", calibra());
+  modo = "viva"; errCamera(""); $("bCamera").disabled = true; $("passo").hidden = true; show("camera"); $("camera").classList.toggle("calibra", calibra()); $("camera").classList.toggle("carta", !!carta);
   try { await viva.start(); }
   catch (e) {
-    viva.stop(); show("prepara");
+    viva.stop(); if (carta) { controllaStampa("foto"); $("eStampa").textContent = tr("La fotocamera non si apre da qui: usa l'app Fotocamera."); return; } show("prepara");
     errCamera(!isSecureContext ? tr("Questa pagina va aperta da un indirizzo https.") : e.name === "NotAllowedError" ? ponte ? tr("Il telefono non ha dato il permesso di usare la fotocamera. Consentilo nelle impostazioni del telefono, alla voce App, oppure usa l'app Fotocamera.") : tr("Il telefono non ha dato il permesso di usare la fotocamera. Consentilo nelle impostazioni del browser, oppure usa l'app Fotocamera.") : tr("La fotocamera non si apre da qui. Usa l'app Fotocamera: ti guido lo stesso."), true);
   } finally { $("bCamera").disabled = false; }
 }
 
 // ------------------------------------------------------------------ con l'app Fotocamera
 function apriNativa(r) {
-  modo = "nativa"; show("nativa"); const box = $("nativa").querySelector(".istr"), i = istruzione(ultime);
+  modo = "nativa"; show("nativa"); const box = $("nativa").querySelector(".istr"); $("nativa").classList.toggle("carta", !!carta);
+  if (carta) {
+    scrivi(box, r && !r.ok ? { title: r.titolo, text: r.testo } : { title: tr("Fotografa il foglio dall'alto"), text: tr("Foto {0} di {1}", carta.length + 1, C.CARTA_FOTO) }, r && !r.ok ? "errore" : ""); $("sNativa").hidden = false; $("sNativa").innerHTML = disegnoCarta();
+    $("nNativa").textContent = tr("Telefono in orizzontale, a circa un metro, niente zoom. Tra una foto e l'altra spostalo di un palmo."); return;
+  }
+  const i = istruzione(ultime);
   if (r && !r.ok) scrivi(box, { title: r.titolo, text: r.testo }, "errore");
-  else if (calibra()) scrivi(box, { title: tr("Fai una foto come questa"), text: i.text }, "");
+  else if (calibra()) scrivi(box, { title: tr("Fai una foto come questa"), text: tr("Foto {0} di {1}: {2}", C.VISTE.length - sv.open().length + 1, C.VISTE.length, i.goal ? tr(i.goal.title) : "") }, "");
   else scrivi(box, { ...i, title: i.state === "fermo" ? tr("Scatta da qui") : i.title }, "");
+  $("sNativa").hidden = !calibra() || !i.goal; if (calibra() && i.goal) { const k = PASSI[passoDi(i.goal.i)]; $("sNativa").innerHTML = scena(k.scena); const e = document.createElement("p"); e.textContent = tr(k.testo); $("sNativa").append(e); }
   $("nNativa").textContent = (r && r.ok ? tr("Foto {0} presa. ", st.n) : "") + tr("Telefono in orizzontale, niente zoom, fermo quando scatti."); pianta($("nativa").querySelector(".pianta"), i.goal);
 }
 $("scattoNativo").onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   scrivi($("nativa").querySelector(".istr"), { title: tr("Controllo la foto"), text: "" }, "fermo");
-  let r; try { r = await accetta(f, null, "app fotocamera"); } catch (x) { console.error(x); r = { ok: false, titolo: tr("Foto non salvata"), testo: piena(x) ? tr("La memoria del telefono è piena.") : tr("Riprova.") }; }
+  let r; try { r = carta ? await accettaCarta(f, "app fotocamera") : await accetta(f, null, "app fotocamera"); } catch (x) { console.error(x); r = { ok: false, titolo: tr("Foto non salvata"), testo: piena(x) ? tr("La memoria del telefono è piena.") : tr("Riprova.") }; }
+  if (carta) return carta.length >= C.CARTA_FOTO ? fineCarta() : apriNativa(r);
   if (r.views && Object.keys(r.views).length) ultime = r.views;
-  if (r.mosso) chiediMosso(r.mosso); else if (r.ok && st.tappa === "misure") fineFoto(); else apriNativa(r);
+  if (r.mosso) chiediMosso(r.mosso); else if (!r.ok || !oltre()) apriNativa(r);
 };
+/** Una foto del foglio su un piano scuro: misura i bordi della carta. Le foto restano nel file, per ricontrollare, ma non entrano nel rilievo. */
+async function accettaCarta(blob, metodo) {
+  const no = (titolo, testo) => ({ ok: false, titolo, testo }); let bmp; try { bmp = await createImageBitmap(blob); } catch { return no(tr("Foto non leggibile"), tr("Scatta ancora.")); }
+  try {
+    const W = bmp.width, H = bmp.height, r = await cerca(bmp, W, H, LATO_FOTO), views = C.sheetsIn(r.markers, r.w, r.h), i = C.guidaCarta(views, carta.map((q) => q.cam), r.w, r.h); if (i.state !== "fermo") return no(i.title, i.text);
+    const ms = r.markers.filter((m) => C.letterOf(m.id) === i.l); if (nitidezza(bmp, ms, r.k) > C.sharpLimit(W)) return no(tr("Foto mossa"), tr("Resta fermo ancora un secondo."));
+    const T = views[i.l].T, L = 0.76 * Math.max(W, H), P = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([x, y]) => { const p = T.R.map((q, j) => q[0] * x * 122 + q[1] * y * 168 + T.t[j]); return [W / 2 + L * p[0] / p[2], H / 2 + L * p[1] / p[2]]; }), xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
+    const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys))), w = Math.min(W, Math.ceil(Math.max(...xs))) - x0, h = Math.min(H, Math.ceil(Math.max(...ys))) - y0;
+    const t = tela(w, h), g = t.getContext("2d", { willReadFrequently: true }); g.drawImage(bmp, x0, y0, w, h, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, px = (x, y) => { const k = 4 * (y * w + x); return 0.3 * d[k] + 0.59 * d[k + 1] + 0.11 * d[k + 2]; };
+    const gray = (x, y) => { x = Math.max(0, Math.min(w - 1.001, x)); y = Math.max(0, Math.min(h - 1.001, y)); const a = Math.floor(x), b = Math.floor(y), u = x - a, v = y - b; return (px(a, b) * (1 - u) + px(a + 1, b) * u) * (1 - v) + (px(a, b + 1) * (1 - u) + px(a + 1, b + 1) * u) * v; };
+    const m = C.carta(gray, ms.map((q) => ({ id: q.id, corners: q.corners.map((c) => ({ x: (c.x + 0.5) / r.k - 0.5 - x0, y: (c.y + 0.5) / r.k - 0.5 - y0 })) })), w, h);
+    if (m.errore === "chiaro") return no(tr("Non distinguo i bordi del foglio"), tr("Il piano sotto è troppo chiaro. Prova su un tavolo scuro o sul pavimento."));
+    if (m.errore === "storto") return no(tr("Il foglio non è piatto"), tr("Stendilo bene. Se si arriccia, metti una moneta su ogni angolo."));
+    if (m.errore) return no(tr("Fai entrare tutto il foglio"), tr("Lascia un po' di spazio attorno."));
+    if (!carta.length) await db.do("scatti", "readwrite", (s) => s.delete(IDBKeyRange.bound([st.id, -9], [st.id, 0])));
+    await db.put({ n: -carta.length - 1, blob }); carta.push({ ...m, cam: views[i.l].cam, x35: C.readExif(new Uint8Array(await blob.arrayBuffer())).f35 || null }); if (navigator.vibrate) navigator.vibrate(60);
+    return { ok: true, titolo: tr("Presa"), testo: "" };
+  } finally { bmp.close(); }
+}
+/** Tre foto fatte: giudizio, oppure si ricomincia se non vanno d'accordo. */
+async function fineCarta() {
+  const L = carta.map(({ cam, ...m }) => ({ ...m, distanza_mm: Math.round(cam[2]) })), s = C.stampaDaFoto(L); carta = null;
+  if (s.errore) { controllaStampa("foto"); $("eStampa").textContent = tr("Le tre foto non vanno d'accordo: di solito il foglio non è piatto. Stendilo meglio e rifalle."); return; }
+  pronta = s; if (s.esito === "diversa") return controllaStampa("storta"); st.stampa = s; await db.save(); controllaStampa("fatta");
+}
 const scattare = () => (modo === "nativa" ? apriNativa() : apriViva());
 
 // ------------------------------------------------------------------ fine delle foto, misure, invio
 function mancanze() {                             // [[testo, valori...], [testo, valori...]]: tradotti solo a schermo
   if (calibra()) { const n = sv.shots.length, k = sv.corners(), o = []; if (n < C.VISTE.length) o.push([["Solo {0} foto", n], ["Ne servono almeno {0}.", C.VISTE.length]]); if (k < 4) o.push([["Mancano {0} angoli dell'inquadratura", 4 - k], ["Lì l'obiettivo deforma di più: senza quelle foto la calibrazione non vale ai bordi."]]); return o; }
   const c = sv.counts(), out = [], zero = sv.sheets.filter((l) => !c[l]), poche = sv.sheets.filter((l) => c[l] && c[l] < C.MIN);
+  if (sv.sheets.length + sv.targets.length < 2) out.push([["Fogli o target fotografati: {0}", sv.sheets.length + sv.targets.length], ["Ne servono almeno due, visti insieme."]]);
   if (zero.length) out.push([["Fogli mai ripresi: {0}", zero.join(", ")], ["Se non li hai messi, torna all'elenco dei fogli e toglili."]]);
   if (poche.length) out.push([["Fogli ripresi poco: {0}", poche.join(", ")], ["Servono almeno {0} foto da lati diversi.", C.MIN]]);
-  for (const w of sv.weakLinks()) if (!w.a.concat(w.b).some((l) => zero.includes(l))) { const [a, b] = sv._near(w); out.push([["Fogli {0} e {1} quasi mai insieme", a, b], ["Servono almeno {0} foto che li mostrino tutti e due.", C.MIN]]); }
+  const t0 = sv.few().filter((t) => c[t] < 2), t1 = sv.few().filter((t) => c[t] >= 2), una = sv.once().map(C.label).join(", ");
+  if (t0.length) out.push([["Target ripresi troppo poco: {0}", t0.map(C.label).join(", ")], ["Con meno di due foto non si possono usare."]]);
+  if (t1.length) out.push([["Target ripresi poco: {0}", t1.map(C.label).join(", ")], ["Si possono usare, ma con meno precisione."]]);
+  if (una) out.push([["Target visti in una foto sola: {0}", una], ["Se ci sono davvero, fanne un'altra da un altro lato."]]);
+  for (const w of sv.weakLinks()) if (!w.a.concat(w.b).some((l) => zero.includes(l)) && ![w.a, w.b].some((z) => z.length === 1 && t0.includes(z[0]))) { const [a, b] = sv._near(w); out.push([["{0} e {1} quasi mai insieme", C.label(a), C.label(b)], ["Servono almeno {0} foto che li mostrino tutti e due.", C.MIN]]); }
   if (st.bordo < BORDI.length) out.push([["Bordo della barca"], ["Non è stato ripreso tutto il giro."]]);
   return out;
 }
@@ -338,20 +442,39 @@ async function apparecchio() {
   };
 }
 const voci = (el, L) => { el.replaceChildren(...L.map(([a, b]) => { const li = document.createElement("li"), t = document.createElement("b"); t.textContent = a; li.append(t, b || ""); return li; })); };
-async function fineFoto() { const m = mancaQui(); if (m.length) { voci($("lManca"), m); show("manca"); } else await misure(); }
-async function misure() {
-  if (calibra()) return fine();
+/** "Ho trovato 6 fogli: sono tutti?" Un foglio mai inquadrato l'app non puo' saperlo: lo sa solo chi e' sulla barca. */
+let daFine = false;
+function conferma(fine = false) { daFine = fine && st.tappa !== "conferma"; $("lTrovati").dataset.mano = ""; elencoTrovati(); show("trovati"); }
+const quanti = () => { const n = sv.sheets.length, t = sv.targets.length, f = n === 1 ? tr("1 foglio") : tr("{0} fogli", n); const g = t === 1 ? tr("1 target") : tr("{0} target", t); return !t ? f : !n ? g : tr("{0} e {1}", f, g); };
+function elencoTrovati() {
+  const mano = $("lTrovati").dataset.mano, soli = sv.alone().map(C.label); $("tTrovati").textContent = tr("Ho trovato {0}", quanti()); $("bMano2").hidden = !!mano; $("bTutti").disabled = sv.lonely();
+  $("nTrovati").textContent = mano ? tr("Tocca una casella per aggiungerla o toglierla.") : "";
+  $("nSoli").hidden = !!mano || !soli.length; $("nSoli").textContent = soli.length === 1 ? tr("Il target {0} è da solo alla sua altezza, per esempio su un gradino. Se puoi, attaccane altri due lì vicino, non in fila: così l'altezza si può controllare.", soli[0]) : tr("I target {0} sono ognuno da solo alla sua altezza, per esempio su un gradino. Se puoi, attaccane altri due vicino a ognuno, non in fila: così l'altezza si può controllare.", soli.join(", "));
+  $("lTrovati").innerHTML = mano ? [...C.LETTERS, ...[...new Set([...sv.targets, ...sv.tolti.filter(C.isTarget), ...sv.once()])].sort(C.byName)].map((l) => casella(l, sv.sheets.includes(l) || sv.targets.includes(l))).join("") : [...sv.sheets, ...sv.targets].map((l) => `<b${C.isTarget(l) ? ` class="num"` : ""}>${C.label(l)}</b>`).join("");
+}
+$("lTrovati").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return; const l = b.dataset.l, t = C.isTarget(l), L = t ? sv.targets : sv.sheets, c = L.includes(l), N = c ? L.filter((x) => x !== l) : [...L, l]; if (t) sv.setTargets(N); else sv.setSheets(N);
+  st.tolti = sv.tolti = c ? [...sv.tolti, l] : sv.tolti.filter((x) => x !== l); st.fogli = [...sv.sheets]; st.target = [...sv.targets]; elencoTrovati(); $("lTrovati").querySelector(`[data-l="${l}"]`).focus();
+};
+$("bMano2").onclick = () => { $("lTrovati").dataset.mano = "1"; elencoTrovati(); };
+$("bTutti").onclick = async () => { st.confermati = true; st.ancora = sv.ancora = false; if (st.tappa === "conferma" || !daFine) st.tappa = sv.done() ? dopoFogli() : "foto"; await db.save(); if (daFine) fineFoto(); else if (!oltre()) scattare(); };
+$("bAltri").onclick = async () => { st.ancora = sv.ancora = true; st.tappa = "foto"; await db.save(); scattare(); };
+async function fineFoto() { if (!calibra() && st.auto && !st.confermati && sv.sheets.length + sv.targets.length) return conferma(true); const m = mancaQui(); if (m.length) { voci($("lManca"), m); show("manca"); } else await misure(); }
+/** Il metro serve solo se nessuno ha controllato la stampa: e' quella che decide la scala. In barca due misure lunghe spesso non si possono prendere. */
+const scalaSicura = () => !!st.stampa && /^(ok|corretta)$/.test(st.stampa.esito) && st.stampa.metodo !== "tessera";      // la tessera vede solo gli errori grossi
+async function misure(forza = false) {
+  if (calibra() || (scalaSicura() && !forza)) return fine();
   st.tappa = "misure"; const P = sv.pairs(); if (!P.length) return fine();
   st.misure = P.map((p) => st.misure.find((m) => m.a === p.a && m.b === p.b) || { a: p.a, b: p.b, testo: "", unita: "cm", stima: p.mm }); await db.save();
-  $("lMisure").innerHTML = st.misure.map((m, i) => `<div class="misura"><label for="m${i}">${tr("Dal foglio {0} al foglio {1}", m.a, m.b)}</label><input id="m${i}" inputmode="decimal" autocomplete="off"><select id="u${i}" aria-label="${tr("Unità")}"><option>cm</option><option>mm</option><option>m</option></select></div>`).join("");
+  $("lMisure").innerHTML = st.misure.map((m, i) => `<div class="misura"><label for="m${i}">${[m.a, m.b].some(C.isTarget) ? tr("Dal {0} al {1}, da centro a centro", C.label(m.a), C.label(m.b)) : tr("Dal foglio {0} al foglio {1}", m.a, m.b)}</label><input id="m${i}" inputmode="decimal" autocomplete="off"><select id="u${i}" aria-label="${tr("Unità")}"><option>cm</option><option>mm</option><option>m</option></select></div>`).join("");
   st.misure.forEach((m, i) => { $("m" + i).value = m.testo; $("u" + i).value = m.unita; }); $("eMisure").textContent = ""; show("misure");
 }
 $("bMisure").onclick = async () => {
   for (const [i, m] of st.misure.entries()) {
     m.testo = $("m" + i).value.trim(); m.unita = $("u" + i).value; m.mm = m.testo ? C.toMm(m.testo, m.unita) : null;
-    if (m.testo && m.mm == null) { $("eMisure").textContent = tr("Controlla la misura da {0} a {1}: numero o unità non tornano.", m.a, m.b); $("m" + i).focus(); return; }
+    if (m.testo && m.mm == null) { $("eMisure").textContent = tr("Controlla la misura da {0} a {1}: numero o unità non tornano.", C.label(m.a), C.label(m.b)); $("m" + i).focus(); return; }
     const k = m.mm && m.mm / m.stima;                                    // stima grossolana: serve solo a scoprire unita' o fogli scambiati
-    if (k && (k < 0.6 || k > 1.6) && m.dubbio !== m.mm) { m.dubbio = m.mm; $("eMisure").textContent = tr("Da {0} a {1} mi aspettavo circa {2} cm. Ricontrolla; se è giusta, premi ancora Avanti.", m.a, m.b, Math.round(m.stima / 100) * 10); $("m" + i).focus(); return; }
+    if (k && (k < 0.6 || k > 1.6) && m.dubbio !== m.mm) { m.dubbio = m.mm; $("eMisure").textContent = tr("Da {0} a {1} mi aspettavo circa {2} cm. Ricontrolla; se è giusta, premi ancora Avanti.", C.label(m.a), C.label(m.b), Math.round(m.stima / 100) * 10); $("m" + i).focus(); return; }
   }
   if (!st.misure.some((m) => m.mm)) { $("eMisure").textContent = tr("Scrivi almeno una misura."); return; }
   st.senzaMetro = false; await db.save(); fine();
@@ -361,18 +484,20 @@ async function fine() {
   st.tappa = "fine"; await db.save(); const m = mancaQui(), mis = st.misure.filter((x) => x.mm);
   const ap = await apparecchio(), ob = { principale: tr("Obiettivo principale"), grandangolo: tr("Grandangolo: le foto non vanno bene"), zoom: tr("Zoom inserito: le foto non vanno bene"), incerto: tr("Obiettivo non riconosciuto") }[ap.obiettivo];
   $("tFine").textContent = m.length ? tr("Foto fatte, con qualcosa che manca") : tr("Foto complete");
-  const mv = (st.spostati || []).map((m) => m.foglio); voci($("lFine"), [...(mv.length ? [[tr("Fogli spostati: {0}", [...new Set(mv)].join(", ")), tr("Ne terremo conto noi: non rimetterli a posto.")]] : []), [calibra() ? tr("{0} foto del foglio di calibrazione", sv.shots.length) : tr("{0} foto, {1} fogli", sv.shots.length, sv.sheets.length), ""], calibra() ? [tr("Da ora usa sempre questo stesso modo di scattare"), st.metodo === "app fotocamera" ? tr("App Fotocamera, telefono in orizzontale, zoom 1x.") : ponte ? tr("Questa app, telefono in orizzontale, zoom 1x.") : tr("Questa pagina, telefono in orizzontale, zoom 1x.")] : [mis.length ? mis.length === 1 ? tr("1 misura col metro") : tr("{0} misure col metro", mis.length) : tr("Nessuna misura col metro"), mis.length ? "" : tr("Appena puoi, misura e mandacela.")], [ap.modello || tr("Telefono non riconosciuto"), ap.focale_eq_mm ? tr("{0}, circa {1} mm", ob, Math.round(ap.focale_eq_mm)) : ob], ...m]);
-  $("aFine").hidden = calibra(); $("eFine").textContent = ""; show("fine");
+  const mv = (st.spostati || []).map((m) => m.foglio); voci($("lFine"), [...(calibra() || !st.modello ? [] : [[[st.barca, st.modello, st.anno].filter(Boolean).join(", "), st.email]]), ...(mv.length ? [[tr("Spostati: {0}", [...new Set(mv)].map(C.label).join(", ")), tr("Ne terremo conto noi: non rimetterli a posto.")]] : []), [calibra() ? tr("{0} foto del foglio di calibrazione", sv.shots.length) : tr("{0} foto, {1}", sv.shots.length, quanti()), ""], ...(calibra() ? [[tr("Da ora usa sempre questo stesso modo di scattare"), st.metodo === "app fotocamera" ? tr("App Fotocamera, telefono in orizzontale, zoom 1x.") : ponte ? tr("Questa app, telefono in orizzontale, zoom 1x.") : tr("Questa pagina, telefono in orizzontale, zoom 1x.")]] : [...rigaStampa(), ...(mis.length ? [[mis.length === 1 ? tr("1 misura col metro") : tr("{0} misure col metro", mis.length), ""]] : scalaSicura() ? [] : [[tr("Nessuna misura col metro"), tr("Appena puoi, misura e mandacela.")]])]), [ap.modello || tr("Telefono non riconosciuto"), ap.focale_eq_mm ? tr("{0}, circa {1} mm", ob, Math.round(ap.focale_eq_mm)) : ob], ...m]);
+  $("aFine").hidden = calibra(); $("bMetro").hidden = calibra() || !!mis.length || !sv.pairs().length; $("eFine").textContent = ""; show("fine");
 }
+/** Riga del riepilogo sulla stampa; niente per la calibrazione, dove la scala non conta. */
+const rigaStampa = () => { const s = st.stampa || {}, m = s.lungo ? tr("Il foglio misura {0} × {1} mm: ne terremo conto noi.", num(s.lungo, 1), num(s.corto, 1)) : s.mm ? tr("La barra da 100 mm ne misura {0}: ne terremo conto noi.", num(s.mm, 1)) : ""; return calibra() ? [] : [s.esito === "ok" ? [tr("Stampa dei fogli controllata"), ""] : s.esito === "corretta" ? [tr("Stampa dei fogli controllata"), m] : s.esito === "diversa" ? [tr("Stampa non al 100%"), m] : [tr("Stampa dei fogli non controllata"), tr("Appena puoi, fai le tre foto a un foglio su un piano scuro.")]]; };
 async function pacchetto() {
   const foto = await db.all(), nome = (n) => `foto_${String(n).padStart(3, "0")}.jpg`, r3 = (v) => Math.round(v);
   const info = {
-    schema: 2, tipo: calibra() ? "calibrazione" : "rilievo", apparecchio: await apparecchio(), programma: `Ripresa guidata ${VERSIONE}${ponte ? ` (app Android ${ponte.android()})` : ""}`, barca: st.barca, fogli: st.fogli, creato: st.creato, telefono: st.telefono, browser: navigator.userAgent, lingua: Lingue.codice, formato: [st.w, st.h], completo: !mancanze().length, mancanze: mancanze().map((x) => Lingue.it(...x[0])), saltati: st.salti, spostati: (st.spostati || []).map((m) => ({ foglio: m.foglio, dopo: nome(m.dopo) })), extra: sv.extra(),
+    schema: 2, tipo: calibra() ? "calibrazione" : "rilievo", apparecchio: await apparecchio(), programma: `Ripresa guidata ${VERSIONE}${ponte ? ` (app Android ${ponte.android()})` : ""}`, barca: st.barca, modello_barca: st.modello || "", anno_barca: st.anno || "", email: st.email || "", fogli: st.fogli, fogli_da: st.auto ? "riconosciuti" : "indicati", fogli_confermati: !st.auto || !!st.confermati, creato: st.creato, telefono: st.telefono, browser: navigator.userAgent, lingua: Lingue.codice, formato: [st.w, st.h], completo: !mancanze().length, mancanze: mancanze().map((x) => Lingue.it(...x[0])), saltati: st.salti, spostati: (st.spostati || []).map((m) => ({ foglio: m.foglio, dopo: nome(m.dopo) })), extra: calibra() ? [] : sv.extra(), target: calibra() ? [] : sv.targets, target_soli: calibra() ? [] : sv.alone(), stampa: calibra() ? null : st.stampa || { esito: "non controllata" },
     misure: st.misure.filter((m) => m.mm).map(({ a, b, mm }) => ({ a, b, mm })),
-    foto: foto.map((f) => ({ file: nome(f.n), metodo: f.metodo, bordo: f.bordo, bordo_marker_px: f.nitidezza, exif_originale: f.exif, exif: f.x || {}, pixel: [f.w, f.h], byte: f.blob.size, nitidezza: C.sharpness(f.nitidezza, f.w), nitidezza_fogli_px: f.fogli_nitidezza || {}, mm_per_pixel: scala(f), scatto: f.scatto || null, obiettivo_dubbio: f.dubbio || "", fogli: Object.keys(f.views).sort(), camera_mm: Object.fromEntries(Object.entries(f.views).map(([l, v]) => [l, v.cam.map(r3)])) })),
+    foto: foto.map((f) => ({ file: nome(f.n), metodo: f.metodo, bordo: f.bordo, bordo_marker_px: f.nitidezza, exif_originale: f.exif, exif: f.x || {}, pixel: [f.w, f.h], byte: f.blob.size, nitidezza: C.sharpness(f.nitidezza, f.w), nitidezza_fogli_px: f.fogli_nitidezza || {}, mm_per_pixel: scala(f), scatto: f.scatto || null, qualita_jpeg: f.qualita || null, focale_misurata: f.focale || null, camera: f.camera || "", obiettivo_dubbio: f.dubbio || "", fogli: Object.keys(f.views).filter((l) => !C.isTarget(l)).sort(), target: Object.keys(f.views).filter(C.isTarget).sort(C.byName), camera_mm: Object.fromEntries(Object.entries(f.views).filter(([l]) => !C.isTarget(l)).map(([l, v]) => [l, v.cam.map(r3)])) })),
   };
   const mis = info.misure.map((m) => `${m.a}-${m.b}=${String(m.mm).replace(".", ",")}`).join("\r\n");
-  const files = [...foto.map((f) => ({ name: nome(f.n), blob: f.blob })), { name: "ripresa.json", blob: new Blob([JSON.stringify(info, null, 1)]) }, { name: "distanze.txt", blob: new Blob([mis + "\r\n"]) }];
+  const files = [...foto.map((f) => ({ name: nome(f.n), blob: f.blob })), ...(st.stampa && st.stampa.metodo === "foto" ? (await db.carte()).reverse().map((f) => ({ name: `carta_${-f.n}.jpg`, blob: f.blob })) : []), { name: "ripresa.json", blob: new Blob([JSON.stringify(info, null, 1)]) }, { name: "distanze.txt", blob: new Blob([mis + "\r\n"]) }];
   const z = await C.zip(files, (q) => { $("eFine").textContent = tr("Preparo il file: {0}%", Math.round(100 * q)); });
   const base = (calibra() ? `calibrazione ${st.telefono && !/^iP/.test(st.telefono) ? st.telefono : st.dichiarato || "telefono"}` : st.barca || "barca").normalize("NFD").replace(/[^\w -]/g, "").trim().replace(/\s+/g, "_") || "barca";
   return new File([z], `${base}_${st.creato.slice(0, 10)}.zip`, { type: "application/zip" });
@@ -391,13 +516,14 @@ window.esito = (cosa, ok, testo) => { testo = testo && tr(testo);               
   if (cosa === "salva") $("eFine").textContent = ok ? tr("Salvato: {0} ({1} MB). Mandalo come documento, non come foto.", pronto.name, Math.round(pronto.size / 1e6)) : testo || tr("Non salvato.");
   else if (testo) { if (!$("nativa").hidden) scrivi($("nativa").querySelector(".istr"), { title: tr("Foto non fatta"), text: testo }, "errore"); else { errCamera(testo, true); if (!$("inizio").hidden) $("pInizio").textContent = testo; } }
 };
+const uscita = () => (carta ? controllaStampa("foto") : preparati());
 /** Tasto Indietro di Android: vero se la pagina ha gestito da sola il ritorno. */
 window.indietro = () => {
   const s = SCHERMI.find((x) => !$(x).hidden);
-  if (s === "scheda") mostraFoto(); else if (s === "foto") daFoto(); else if (s === "camera" || s === "nativa") show("prepara"); else if (s === "prepara") { if (calibra() && $("lTel").hidden) show("inizio"); else show("fogli"); } else if (s === "fogli") show("inizio"); else if (s === "mosso") $("bFermo").click(); else return false;
+  if (s === "scheda") mostraFoto(); else if (s === "foto") daFoto(); else if (s === "camera" && !$("passo").hidden) $("bPasso").click(); else if (s === "guida") { if (pagina) guida(pagina - 1); else show("prepara"); } else if (s === "camera" || s === "nativa") uscita(); else if (s === "prepara") { if (calibra() && $("lTel").hidden) casa(); else { modulo(); show("fogli"); } } else if (s === "stampa") { if (fase === "foto" || fase === "fatta") { modulo(); show("fogli"); } else controllaStampa(fase === "assi" ? "foto" : fase === "tacca" ? "tessera" : fase === "storta" && pronta.metodo === "tessera" ? "tacca" : fase === "storta" ? (pronta.metodo === "foto" ? "foto" : metro) : "assi"); } else if (s === "fogli" || s === "misure" || s === "fine" || s === "manca") casa(); else if (s === "trovati") show("prepara"); else if (s === "mosso") $("bFermo").click(); else return false;
   return true;
 };
-const conFile = (fn) => async () => { $("bManda").disabled = $("bSalva").disabled = true; try { pronto = pronto || await pacchetto(); await fn(pronto); } catch (e) { if (e.name !== "AbortError") { console.error(e); $("eFine").textContent = piena(e) ? tr("Non riesco a preparare il file: memoria del telefono piena.") : tr("Non riesco a preparare il file: riprova, o usa Salva sul telefono."); } } finally { $("bManda").disabled = $("bSalva").disabled = false; } };
+const conFile = (fn) => async () => { $("bManda").disabled = $("bSalva").disabled = true; try { pronto = pronto || await pacchetto(); await fn(pronto); st.mandato = new Date().toISOString(); await db.save(); } catch (e) { if (e.name !== "AbortError") { console.error(e); $("eFine").textContent = piena(e) ? tr("Non riesco a preparare il file: memoria del telefono piena.") : tr("Non riesco a preparare il file: riprova, o usa Salva sul telefono."); } } finally { $("bManda").disabled = $("bSalva").disabled = false; } };
 $("bSalva").onclick = conFile(async (f) => { if (ponte) { await passa(f); $("eFine").textContent = tr("Scegli dove salvarlo."); return ponte.salva(); } scarica(f); $("eFine").textContent = tr("Salvato come {0} ({1} MB). Mandalo come documento, non come foto.", f.name, Math.round(f.size / 1e6)); });
 $("bManda").onclick = conFile(async (f) => {
   if (ponte) { await passa(f); $("eFine").textContent = tr("Mandalo come documento, e controlla che l'invio sia arrivato in fondo prima di chiudere."); return ponte.manda(); }
@@ -405,6 +531,54 @@ $("bManda").onclick = conFile(async (f) => {
   try { await navigator.share({ files: [f], title: f.name }); $("eFine").textContent = tr("Controlla che l'invio sia arrivato in fondo prima di chiudere."); }
   catch (e) { if (e.name !== "NotAllowedError") throw e; $("eFine").textContent = tr("Il file è pronto: premi ancora Manda le foto."); }     // la preparazione ha consumato il tocco
 });
+
+// ------------------------------------------------------------------ guida alla calibrazione
+/** Dove va il telefono rispetto al foglio. Gli stessi disegni stanno nella guida, durante le foto e con l'app Fotocamera. */
+const PASSI = {
+  dritto: { scena: "dritto", titolo: "Foto da 1 a 9: telefono parallelo al foglio", testo: "Tieni il telefono piatto sopra il foglio, come un coperchio. Per portare il foglio nella sagoma sposta tutto il telefono, senza inclinarlo." },
+  destra: { scena: "destra", titolo: "Foto 10: dal lato destro", testo: "Porta il telefono 15-30 cm a destra del foglio, poi giralo verso il foglio finché torna al centro dello schermo." },
+  sinistra: { scena: "sinistra", titolo: "Foto 11: dal lato sinistro", testo: "Porta il telefono 15-30 cm a sinistra del foglio, poi giralo verso il foglio finché torna al centro dello schermo." },
+  vicino: { scena: "vicino", titolo: "Foto 12: dal tuo lato", testo: "Porta il telefono 15-30 cm verso di te, poi inclinalo in avanti finché il foglio torna al centro dello schermo." },
+};
+const passoDi = (i) => ["destra", "sinistra", "vicino"][i - 9] || "dritto";
+function scena(tipo) {
+  const tel = (x, y, a, o = 1) => `<g transform="translate(${x} ${y}) rotate(${a})" opacity="${o}"><path d="M-9 8L-52 118H52L9 8Z" fill="#8fd3cd" opacity=".45"/><rect x="-46" y="-8" width="92" height="16" rx="7" fill="#0b1f24"/><rect x="-9" y="6" width="18" height="6" rx="2" fill="#005c69"/></g>`;
+  const fr = (d) => `<path d="${d}" fill="none" stroke="#d93a0b" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>`, tavolo = `<path d="M20 206H380" stroke="#0b1f24" stroke-width="8" stroke-linecap="round"/><rect x="140" y="192" width="120" height="9" fill="#fff" stroke="#0b1f24" stroke-width="3"/><path d="M152 196.500h12m12 0h12m12 0h12m12 0h12" stroke="#0b1f24" stroke-width="5"/>`;
+  const S = {
+    foglio: `<path d="M150 118 254 118 330 178 74 178Z" fill="#fff" stroke="#0b1f24" stroke-width="6" stroke-linejoin="round"/><g fill="#0b1f24"><path d="M150 118h26l-10 15h-34zM202 118h26l10 15h-36zM166 133h36v19h-46zM238 133h34l22 19h-46zM132 152h24l-14 26H98zM202 152h46l14 26h-60z"/></g><path d="M74 178v16h256v-16" fill="#8fd3cd" stroke="#0b1f24" stroke-width="6" stroke-linejoin="round"/>`,
+    dritto: tel(200, 66, 0) + fr("M130 28H60m18-16L60 28l18 16M270 28h70m-18-16 18 16-18 16"),
+    destra: tel(200, 66, 0, 0.18) + tel(296, 92, 38) + fr("M218 24q60-6 92 22m-4-24 4 24-24 2"),
+    sinistra: tel(200, 66, 0, 0.18) + tel(104, 92, -38) + fr("M182 24q-60-6-92 22m4-24-4 24 24 2"),
+    vicino: tel(200, 66, 0, 0.18) + tel(296, 92, 38) + fr("M218 24q60-6 92 22m-4-24 4 24-24 2") + `<g fill="#005c69"><circle cx="374" cy="60" r="17"/><path d="M350 200v-84q0-30 24-30t24 30v84z"/></g>`,
+  };
+  return `<svg class="scena" viewBox="${tipo === "foglio" ? "0 100 404 116" : "0 0 404 216"}" aria-hidden="true">${S[tipo]}${tipo === "foglio" ? `<path d="M20 206H380" stroke="#0b1f24" stroke-width="8" stroke-linecap="round"/>` : tavolo}</svg>`;
+}
+let spiegati = new Set();
+/** Dal vivo: prima di cambiare tipo di foto si ferma tutto e si mostra dove mettere il telefono. */
+function spiega(i, forza) {
+  const k = passoDi(i); if (spiegati.has(k) && !forza) return false; spiegati.add(k); const q = PASSI[k];
+  $("tPasso").textContent = tr(q.titolo); $("pPasso").textContent = tr(q.testo); $("dPasso").innerHTML = scena(q.scena) + (k === "dritto" ? "" : disegnoVista({ i }, null)); $("passo").hidden = false; viva.da = 0; return true;
+}
+$("bPasso").onclick = () => { $("passo").hidden = true; viva.prev = null; };
+$("bAiuto").onclick = () => { const g = calibra() && sv.goal(ultime); if (g) spiega(g.i, true); };
+const GUIDA = [
+  { t: "Prepara il foglio", d: () => scena("foglio"), p: ["Stampa il foglio con la scacchiera e incollalo su qualcosa di piano e rigido: vetro, forex o alluminio.", "Meglio A3: il telefono sta a 35-55 cm. Con A4 sta a 25-35 cm, e alcuni telefoni così vicino non mettono a fuoco.", "Appoggialo su un tavolo. Non importa da che parte è girato: gli angoli del foglio sono tutti uguali."] },
+  { t: "Metti il telefono sopra il foglio", d: () => scena("dritto"), p: ["Tieni il telefono in orizzontale e piatto sopra il foglio, come un coperchio.", "Per spostare il foglio sullo schermo muovi tutto il telefono, senza inclinarlo."] },
+  { t: "Riempi la sagoma", d: () => legenda(), p: ["La sagoma tratteggiata è il posto dove deve stare il foglio.", "La freccia arancione dice da che parte portarlo.", "Quando la sagoma diventa verde resta fermo: la foto parte da sola."] },
+  { t: "Foto da 1 a 9: tutto lo schermo", d: () => `<div class="nove">${C.VISTE.slice(0, 9).map((_, i) => `<figure>${disegnoVista({ i }, null)}<figcaption>${i + 1}</figcaption></figure>`).join("")}</div>`, p: ["Prima al centro, poi in giro in senso orario. Ogni volta il foglio va in un punto diverso dello schermo, sempre dritto."] },
+  { t: "Foto 10, 11 e 12: di lato", d: () => `<div class="tre">${[9, 10, 11].map((i) => `<figure>${scena(PASSI[passoDi(i)].scena)}${disegnoVista({ i }, null)}<figcaption>${tr(PASSI[passoDi(i)].titolo)}</figcaption></figure>`).join("")}</div>`, p: ["A sinistra vedi dove va il telefono, a destra come deve apparire il foglio.", "Il foglio resta fermo sul tavolo e al centro dello schermo: si muove solo il telefono."] },
+];
+/** Schermo d'esempio: sagoma, foglio fuori posto, freccia. */
+function legenda() {
+  const s = C.sagoma(1, true, 4 / 3), P = (q, dx = 0, dy = 0) => q.map(([x, y]) => `${(x * 400 + dx).toFixed(0)},${(y * 300 + dy).toFixed(0)}`).join(" "), m = s.mid;
+  return `<svg viewBox="-6 -6 412 312" aria-hidden="true"><rect width="400" height="300" rx="14" fill="#5d7478" stroke="#0b1f24" stroke-width="6"/><polygon points="${P(s.quad, 130, 88)}" fill="#fff" stroke="#ff6a3d" stroke-width="6"/><polygon points="${P(s.quad)}" fill="#fff" fill-opacity=".25" stroke="#fff" stroke-width="7" stroke-dasharray="20 12"/><path d="M${m[0] * 400 + 130} ${m[1] * 300 + 88}L${m[0] * 400 + 26} ${m[1] * 300 + 18}" stroke="#ff6a3d" stroke-width="14"/><path d="M${m[0] * 400} ${m[1] * 300}l42 4-24 34z" fill="#ff6a3d"/></svg>`;
+}
+let pagina = 0;
+function guida(k = 0) {
+  pagina = k; const g = GUIDA[k]; show("guida"); $("nGuida").textContent = tr("Guida, {0} di {1}", k + 1, GUIDA.length); $("tGuida").textContent = tr(g.t); $("dGuida").innerHTML = g.d();
+  $("pGuida").replaceChildren(...g.p.map((x) => { const l = document.createElement("li"); l.textContent = tr(x); return l; })); $("bGuidaAvanti").textContent = k < GUIDA.length - 1 ? tr("Avanti") : tr("Ho capito, si comincia"); $("bGuidaIndietro").disabled = !k; $("bGuidaSalta").hidden = k === GUIDA.length - 1;
+}
+$("bGuidaAvanti").onclick = () => (pagina < GUIDA.length - 1 ? guida(pagina + 1) : show("prepara")); $("bGuidaIndietro").onclick = () => guida(Math.max(0, pagina - 1)); $("bGuidaSalta").onclick = () => show("prepara"); $("bGuida").onclick = () => guida();
 
 // ------------------------------------------------------------------ dettagli delle foto
 const num = (v, d = 0) => v.toLocaleString(Lingue.codice, { maximumFractionDigits: d }), misura = (w, h) => `${w} × ${h}`;
@@ -419,27 +593,35 @@ async function mostraFoto(da) {
   $("nTelefono").textContent = fotocamere().filter((c) => c.lato === "dietro").map((c) => tr("Fotocamera {0} mm: foto fino a {1}, apertura f/{2}", num(c.eq, 0), misura(...c.foto), num(c.apertura, 1))).join("\n");
   $("lFoto").replaceChildren(...elenco.map((f, i) => {
     const b = document.createElement("button"), m = document.createElement("img"), t = document.createElement("b"), s = document.createElement("span"), g = C.sharpness(f.nitidezza, f.w);
-    m.src = indirizzo(f.mini || f.blob); m.alt = ""; t.textContent = tr("Foto {0}", f.n); s.textContent = `${tr("Nitidezza {0}", tr(g))}${Object.keys(f.views).some((l) => l !== "#") ? `, ${Object.keys(f.views).sort().join("\u00a0")}` : ""}`; if (g === "al limite" || g === "scarsa" || f.dubbio) s.className = "attento";
+    m.src = indirizzo(f.mini || f.blob); m.alt = ""; t.textContent = tr("Foto {0}", f.n); s.textContent = `${tr("Nitidezza {0}", tr(g))}${Object.keys(f.views).some((l) => l !== "#") ? `, ${Object.keys(f.views).sort(C.byName).map(C.label).join("\u00a0")}` : ""}`; if (g === "al limite" || g === "scarsa" || f.dubbio) s.className = "attento";
     b.type = "button"; b.append(m, t, s); b.onclick = () => scheda(i); return b;
   }));
 }
 function righe(f) {
-  const x = f.x || {}, s = f.scatto || {}, g = C.sharpness(f.nitidezza, f.w), R = [], di = (k, v) => { if (v != null && v !== "") R.push([k, v]); };
-  di(tr("Risoluzione"), `${misura(f.w, f.h)} (${num(f.w * f.h / 1e6, 1)} MP)`); di(tr("Peso"), `${num(f.blob.size / 1e6, 1)} MB`); di(tr("Ora"), f.data.replace(/^(\d+):(\d+):/, "$1-$2-"));
+  const x = f.x || {}, s = f.scatto || {}, g = C.sharpness(f.nitidezza, f.w), R = []; let titolo = "";
+  const capo = (t) => { titolo = t; }, di = (k, v) => { if (v == null || v === "") return; if (titolo) { R.push([titolo]); titolo = ""; } R.push([k, v]); };
+  // obiettivo: prima cio' che si misura dai fogli, poi cio' che dichiara il telefono
+  const r = f.focale || (f.marker && !calibra() ? ((q) => (q && q.sigma < 0.3 ? { mm: C.eq(q.f), piu_meno: C.eq(q.f) * q.sigma } : null))(C.focal([f.marker])) : null), tipo = r ? C.lensType({ f: r.mm / 36, sigma: r.piu_meno / r.mm }) : "", dich = x.f35 ? C.tipoLente("", x.f35) : "", F = fotocamere().find((c) => x.focal && c.lato === "dietro" && Math.abs(c.focale / x.focal - 1) < 0.02);
+  capo(tr("Obiettivo"));
+  di(tr("Giudizio"), f.dubbio ? tr(OBIETTIVO[f.dubbio][0]) : (tipo === "principale" || dich === "principale") ? tr("Quello giusto: principale (1x)") : tipo === "grandangolo" || dich === "grandangolo" ? tr("Obiettivo sbagliato") : tr("Uguale alle altre foto"));
+  di(tr("Misurato dai fogli"), r ? tr("{0} mm, più o meno {1}", num(r.mm), num(Math.max(1, r.piu_meno))) : tr("non si può: serve un foglio visto di sbieco")); di(tr("Dichiarato dal telefono"), x.f35 ? tr("equivalente {0} mm", x.f35) : F ? tr("equivalente {0} mm", num(F.eq)) : "");
+  di(tr("Focale vera"), x.focal ? `${num(x.focal, 1)} mm` : ""); di(tr("Apertura"), x.apertura ? `f/${num(x.apertura, 1)}` : ""); di(tr("Zoom"), x.zoom || s.zoom ? `${num(x.zoom || s.zoom, 1)}x` : ""); di(tr("Nome"), x.lens || f.camera); di(tr("Sensore"), F ? `${num(F.sensore_mm[0], 1)} × ${num(F.sensore_mm[1], 1)} mm` : "");
+  capo(tr("Scatto"));
   di(tr("Nitidezza"), `${tr(g)}: ${tr("bordi di {0} pixel, limite {1}", num(f.nitidezza, 1), num(C.sharpLimit(f.w), 1))}`);
-  di(tr("Distanza di fuoco"), x.distanza ? `${num(x.distanza, 2)} m` : s.focusDistance ? `${num(s.focusDistance, 2)} m` : ""); di(tr("Fuoco"), { continuous: tr("automatico continuo"), "single-shot": tr("automatico singolo"), manual: tr("manuale"), none: tr("fisso") }[s.focusMode]);
-  const e = x.exposure || (s.exposureTime ? s.exposureTime / 10000 : 0); di(tr("Tempo di posa"), e ? tempo(e) : ""); di("ISO", x.iso || s.iso); di(tr("Apertura"), x.apertura ? `f/${num(x.apertura, 1)}` : "");
-  di(tr("Focale"), x.focal ? `${num(x.focal, 1)} mm${x.f35 ? ` (${tr("equivalente {0} mm", x.f35)})` : ""}` : ""); di(tr("Obiettivo"), x.lens); di(tr("Zoom"), x.zoom || s.zoom ? `${num(x.zoom || s.zoom, 1)}x` : ""); if (x.flash) di("Flash", tr("sì"));
-  di(tr("Telefono"), x.model || st.telefono || st.dichiarato); di(tr("Scattata con"), { foto: tr("scatto dalla pagina"), fotogramma: tr("fotogramma del video"), "app fotocamera": tr("app Fotocamera") }[f.metodo]);
-  if (f.dubbio) di(tr("Attenzione"), tr(OBIETTIVO[f.dubbio][0]));
+  const e = x.exposure || (s.exposureTime ? s.exposureTime / 10000 : 0); di(tr("Tempo di posa"), e ? `${tempo(e)}${e > 1 / 50 ? `. ${tr("Lungo: con più luce viene più nitida.")}` : ""}` : ""); di("ISO", x.iso || s.iso ? `${x.iso || s.iso}${(x.iso || s.iso) > 800 ? `. ${tr("Alto: c'è poca luce.")}` : ""}` : "");
+  di(tr("Correzione dell'esposizione"), x.correzione ? `${x.correzione > 0 ? "+" : ""}${num(x.correzione, 1)} EV` : ""); di(tr("Distanza di fuoco"), x.distanza ? `${num(x.distanza, 2)} m` : s.focusDistance ? `${num(s.focusDistance, 2)} m` : ""); di(tr("Fuoco"), { continuous: tr("automatico continuo"), "single-shot": tr("automatico singolo"), manual: tr("manuale"), none: tr("fisso") }[s.focusMode]);
+  if (x.flash) di("Flash", tr("sì")); di(tr("Ora"), f.data.replace(/^(\d+):(\d+):/, "$1-$2-"));
+  capo(tr("File"));
+  di(tr("Risoluzione"), `${misura(f.w, f.h)} (${num(f.w * f.h / 1e6, 1)} MP)`); di(tr("Formato"), f.qualita ? tr("JPEG, qualità {0} su 100", f.qualita) : "JPEG"); di(tr("Peso"), `${num(f.blob.size / 1e6, 1)} MB`);
+  di(tr("Telefono"), x.model || st.telefono || st.dichiarato); di(tr("Programma del telefono"), f.exif ? x.software : ""); di(tr("Scattata con"), { foto: tr("scatto dalla pagina"), fotogramma: tr("fotogramma del video"), "app fotocamera": tr("app Fotocamera") }[f.metodo]);
   return R;
 }
 function scheda(i) {
   const f = elenco[i]; libera(); show("scheda"); $("tScheda").textContent = tr("Foto {0}", f.n); $("iScheda").src = indirizzo(f.blob);
-  const R = righe(f); $("lScheda").replaceChildren(...R.flatMap(([a, b]) => { const t = document.createElement("dt"), d = document.createElement("dd"); t.textContent = a; d.textContent = b; return [t, d]; }));
+  const R = righe(f); $("lScheda").replaceChildren(...R.flatMap(([a, b]) => { if (b == null) { const c = document.createElement("dt"); c.className = "gruppo"; c.textContent = a; return [c]; } const t = document.createElement("dt"), d = document.createElement("dd"); t.textContent = a; d.textContent = b; return [t, d]; }));
   $("nScheda").hidden = !!(f.exif && f.x && (f.x.exposure || f.x.iso));
-  const mm = scala(f), L = Object.keys(mm).sort(); $("fScheda").hidden = !L.length;
-  $("cScheda").replaceChildren(...L.map((l) => { const v = f.views[l], r = document.createElement("tr"), b = (f.fogli_nitidezza || {})[l]; for (const q of [l, `${num(Math.hypot(...v.cam) / 1000, 1)} m`, `${num(v.tilt)}°`, `${num(mm[l], 2)} mm`, b ? tr(C.sharpness(b, f.w)) : "–"]) { const d = document.createElement("td"); d.textContent = q; r.append(d); } return r; }));
+  const mm = scala(f), L = Object.keys(mm).sort(C.byName); $("fScheda").hidden = $("tFogli2").hidden = !L.length;
+  $("cScheda").replaceChildren(...L.map((l) => { const v = f.views[l], r = document.createElement("tr"), b = (f.fogli_nitidezza || {})[l]; for (const q of [C.label(l), `${num(Math.hypot(...v.cam) / 1000, 1)} m`, C.isTarget(l) ? "–" : `${num(v.tilt)}°`, `${num(mm[l], 2)} mm`, b ? tr(C.sharpness(b, f.w)) : "–"]) { const d = document.createElement("td"); d.textContent = q; r.append(d); } return r; }));
   $("bPrima").disabled = !i; $("bDopo").disabled = i === elenco.length - 1; $("bPrima").onclick = () => scheda(i - 1); $("bDopo").onclick = () => scheda(i + 1);
 }
 const fotocamere = () => { try { return JSON.parse(ponte.fotocamere()); } catch { return []; } };      // solo nell'app Android
@@ -484,53 +666,149 @@ function adatta() {
   $("esempio").hidden = !calibra(); if (calibra()) $("esempio").innerHTML = disegnoVista({ i: 1 }, null);
   document.querySelectorAll("[data-per]").forEach((e) => { e.hidden = (e.dataset.per === "calibra") !== calibra(); });
 }
-$("bInizia").onclick = async () => {
-  if (st.n && !confirm(tr("Le foto già fatte verranno cancellate. Ricominciare?"))) return;
-  if (st.n || st.creato.slice(0, 10) !== new Date().toISOString().slice(0, 10)) { await db.clear(); st = { ...nuovo(), ...daLink() }; sv = null; rif = []; rifiuti = 0; }
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+/** Ogni barca e ogni calibrazione e' un lavoro a se', con le sue foto. Nessuno si cancella da solo. */
+const nome = (s) => (s.scopo === "calibra" ? tr("Calibrazione {0}", s.dichiarato || s.telefono || tr("telefono")) : s.barca || tr("Barca senza nome"));
+function carica(s, foto = []) {                           // riporta tutto a questo lavoro
+  st = s; sv = crea(); sv.skips = st.salti || {}; rif = []; rifiuti = 0; ultima = sospetto = pronto = passato = null; ultime = {}; spiegati = new Set(); modo = "viva"; $("eFine").textContent = ""; errCamera("");
+  for (const f of foto) { if (!calibra() && f.marker) f.views = vedi(f.marker.markers, f.marker.w, f.marker.h);          // le foto fatte prima della 0.10 non avevano i target
+    sv.add(f.views, { n: f.n, px: f.px }); if (calibra() && st.viste === 12) sv.shots.at(-1).i = f.i; if (f.marker && !f.dubbio) rif = [...rif, f.marker].slice(-6); }
+  for (const m of st.spostati || []) sv.moved(m.foglio, sv.shots.findIndex((q) => q.n === m.dopo));
+  misuraLente(); adatta();
+}
+async function inizia(scopo) {
+  let prima = {}; if (!scopo && ricordo("ristampa")) try { prima = JSON.parse(ricordo("ristampa")); localStorage.removeItem("ristampa"); } catch { /* niente */ }
+  carica({ ...nuovo(), ...(scopo ? { scopo } : { ...prima, ...daLink() }) }); if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if (ponte) st.telefono = ponte.modello();
   else try { const h = await navigator.userAgentData.getHighEntropyValues(["model"]); st.telefono = h.model; } catch { /* iPhone e altri */ }
-  st.telefono = st.telefono || (/iPhone|iPad/.exec(navigator.userAgent) || [""])[0]; $("barca").value = st.barca; const ignoto = !st.telefono || /^iP/.test(st.telefono); $("lTel").hidden = !ignoto; $("telefono").value = st.dichiarato || ""; lettere();
-  $("tFogli").textContent = calibra() ? tr("Che telefono è?") : tr("Quali fogli hai messo?"); $("lettere").hidden = $("pFogli").hidden = $("lBarca").hidden = calibra(); if (calibra()) $("nFogli").textContent = st.telefono && !ignoto ? tr("Telefono riconosciuto: {0}", st.telefono) : "";
-  adatta();
-  if (calibra() && !ignoto) $("bFogli").click(); else show("fogli");
-};
-$("bRiprendi").onclick = () => { if (st.tappa === "fine") fine(); else if (st.tappa === "misure") misure(); else show("prepara"); };
+  st.telefono = st.telefono || (/iPhone|iPad/.exec(navigator.userAgent) || [""])[0]; modulo();
+  if (calibra() && $("lTel").hidden) $("bFogli").click(); else show("fogli");
+}
+const ricordo = (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };      // l'email non si riscrive per ogni barca: resta solo su questo telefono
+/** Dati della barca: nome, modello ed email servono sempre, l'anno se si sa. */
+function datiBarca() {
+  const v = (i) => $(i).value.trim(), no = (i, t) => { $("nFogli").textContent = t; $(i).focus(); return false; }, a = v("anno");
+  if (!v("barca")) return no("barca", tr("Scrivi il nome della barca.")); if (!v("modello")) return no("modello", tr("Scrivi il modello della barca."));
+  if (a && !(/^\d{4}$/.test(a) && +a >= 1900 && +a <= new Date().getFullYear() + 1)) return no("anno", tr("L'anno va scritto con quattro cifre, per esempio 2015."));
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v("email"))) return no("email", v("email") ? tr("L'email non sembra giusta: ricontrollala.") : tr("Scrivi la tua email."));
+  st.modello = v("modello"); st.anno = a; st.email = v("email"); try { localStorage.setItem("email", st.email); } catch { /* si riscrive */ } return true;
+}
+/** Schermata con fogli, nome e telefono del lavoro aperto. */
+function mano() {
+  const c = calibra(), a = !!st.auto; $("lettere").hidden = $("pFogli").hidden = c || a; $("pAuto").hidden = c || !a; $("bMano").hidden = c || st.auto == null; $("bMano").textContent = a ? tr("Scegli i fogli a mano") : tr("Riconosci i fogli da solo");
+  if (!c) $("nFogli").textContent = st.fogli.length ? tr("{0} fogli: {1}", st.fogli.length, st.fogli.join(", ")) : a ? "" : tr("Nessun foglio scelto");
+}
+$("bMano").onclick = () => { st.auto = !st.auto; if (st.auto && !sv.shots.length) st.fogli = []; lettere(); mano(); };
+function modulo() {
+  $("barca").value = st.barca; $("modello").value = st.modello || ""; $("anno").value = st.anno || ""; $("email").value = st.email || ricordo("email"); const ignoto = !st.telefono || /^iP/.test(st.telefono); $("lTel").hidden = !ignoto; $("telefono").value = st.dichiarato || ""; lettere();
+  $("tFogli").textContent = calibra() ? tr("Che telefono è?") : tr("Che barca è?"); $("lBarca").hidden = calibra(); mano(); if (calibra()) $("nFogli").textContent = st.telefono && !ignoto ? tr("Telefono riconosciuto: {0}", st.telefono) : "";
+}
+async function riprendi(s) {
+  carica(s, await db.all(s.id)); modulo();
+  if (st.tappa === "fine") fine(); else if (st.tappa === "misure") misure(); else if (st.tappa === "conferma") conferma(); else prepara();
+}
+/** Prima schermata, con i lavori salvati dal piu' recente. */
+async function casa() {
+  libera(); const L = []; for (const s of (await db.lavori()).sort((a, b) => (a.modificato < b.modificato ? 1 : -1))) if (s.n) L.push(s); else await db.togli(s.id);
+  carica({ ...nuovo(), ...daLink() });
+  const righe = await Promise.all(L.map(async (s) => {
+    const li = document.createElement("li"), b = document.createElement("button"), x = document.createElement("button"), m = document.createElement("img"), t = document.createElement("b"), d = document.createElement("span"), q = document.createElement("span"), f = await db.prima(s.id);
+    if (f) m.src = indirizzo(f.mini || f.blob); m.alt = ""; t.textContent = nome(s); d.textContent = `${s.n === 1 ? tr("1 foto") : tr("{0} foto", s.n)}, ${new Date(s.modificato).toLocaleString(Lingue.codice, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`;
+    q.textContent = s.mandato ? tr("File già preparato") : s.tappa === "fine" ? tr("Finito, da mandare") : tr("Da finire: tocca per riprendere"); q.className = s.mandato ? "" : "attento";
+    b.type = x.type = "button"; b.className = "apri"; b.append(m, t, d, q); b.onclick = () => riprendi(s); x.className = "testo"; x.textContent = tr("Cancella"); x.setAttribute("aria-label", `${tr("Cancella")} ${nome(s)}`); x.onclick = () => cancella(s);
+    li.append(b, x); return li;
+  }));
+  $("lLavori").replaceChildren(...righe); $("lavori").hidden = !L.length; document.querySelector("#inizio .disegno").toggleAttribute("hidden", !!L.length);
+  const e = L.length && navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate().catch(() => null) : null;
+  $("nLavori").textContent = [e && e.usage > 1e6 ? tr("Occupano circa {0} MB.", Math.round(e.usage / 1e6)) : "", L.length && !ponte && /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? tr("Su iPhone, Safari può cancellarle se non apri questa pagina per 7 giorni: mandale prima.") : ""].filter(Boolean).join(" ");
+  $("saluto").textContent = calibra() ? tr("Calibra il telefono") : st.barca ? tr("Fotografa {0}", st.barca) : tr("Fotografa la barca");
+  $("pInizio").textContent = calibra() ? tr("Una volta sola per telefono. Serve il foglio con la scacchiera, stampato e incollato su un supporto piatto e rigido. Si fanno 12 foto.") : tr("Il telefono ti dice dove metterti e scatta da solo quando sei fermo. Alla fine controlla che non manchi niente.");
+  $("bInizia").textContent = !L.length || calibra() ? tr("Comincia") : tr("Nuova barca"); $("bScopo").hidden = !ponte || calibra(); show("inizio");
+}
+async function cancella(s) {
+  if (!confirm(tr("Cancellare «{0}» da questo telefono? Foto che si perdono: {1}. Fallo solo dopo la nostra conferma.", nome(s), s.n))) return;
+  await db.togli(s.id); casa();
+}
+$("bInizia").onclick = () => inizia(); $("bScopo").onclick = () => inizia("calibra"); document.querySelectorAll(".dopo").forEach((b) => { b.onclick = casa; });
 $("bFogli").onclick = async () => {
   if (calibra() && !$("lTel").hidden && !$("telefono").value.trim()) { $("nFogli").textContent = tr("Scrivi il modello: la calibrazione vale solo per questo telefono."); $("telefono").focus(); return; }
-  if (!calibra() && st.fogli.length < 2) { $("nFogli").textContent = tr("Servono almeno due fogli."); return; }
-  st.barca = $("barca").value.trim(); st.dichiarato = $("telefono").value.trim(); const old = sv; sv = crea(); if (old && !!old.calib === calibra()) { sv.shots = old.shots; sv.skips = old.skips; sv.since = old.since; } if (st.tappa === "fogli") st.tappa = "foto"; await db.save(); show("prepara");
+  if (!calibra() && !st.auto && st.fogli.length < 2) { $("nFogli").textContent = tr("Servono almeno due fogli."); return; }
+  if (!calibra() && !datiBarca()) return;
+  st.barca = $("barca").value.trim(); st.dichiarato = $("telefono").value.trim(); const old = sv; sv = crea(); if (old && !!old.calib === calibra()) { sv.shots = old.shots; sv.skips = old.skips; sv.since = old.since; } if (st.tappa === "fogli") st.tappa = "foto"; await db.save(); if (calibra() && !st.n && !st.guida) { st.guida = true; guida(); } else prepara();
 };
-$("bScopo").onclick = async () => { await db.clear(); location.hash = calibra() ? "" : "calibra"; location.reload(); };
-$("bCamera").onclick = apriViva; $("bNativa").onclick = () => apriNativa(); $("scatta").onclick = () => viva.scatta();
-document.querySelectorAll(".salta").forEach((b) => { b.onclick = async () => { await salta(); if (st.tappa === "misure") fineFoto(); else if (modo === "nativa") apriNativa(); }; });
+// ------------------------------------------------------------------ controllo della stampa, prima di tutto il resto
+/** Fasi: foto (tre foto a un foglio su un piano scuro: la carta A4 fa da riga), fatta (il risultato), assi (due misure sul foglio), segni (lo stesso, tra i segni negli angoli dei fogli senza assi), tessera (senza riga), tacca (dove arriva la tessera), storta (non e' al 100%). */
+let fase = "foto", metro = "assi", pronta = null;
+const prepara = () => (!calibra() && !st.stampa && !st.n ? controllaStampa("foto") : preparati());
+/** "Prima di scattare", con l'obiettivo che si usera'. */
+const preparati = () => show("prepara");
+function controllaStampa(f) {
+  carta = null; if (f === "foto" || f === "fatta") return stampaFoto(f);
+  fase = f; const mis = f === "assi" || f === "segni", storta = f === "storta", tessera = f === "tessera" || f === "tacca"; if (mis) metro = f; const [L, K] = C.FOGLIO[metro];
+  $("tStampa").textContent = storta ? tr("La stampa non è al 100%") : tr("Controlla la stampa");
+  $("dStampa").innerHTML = storta ? "" : tessera ? disegnoTessera() : disegnoFoglio(metro);
+  $("pStampa").textContent = storta ? (pronta.metodo === "tessera" ? tr("La barra da 100 mm ne misura circa {0}.", num(pronta.mm, 1)) : tr("Il foglio misura {0} × {1} mm invece di {2} × {3}.", num(pronta.lungo, 1), num(pronta.corto, 1), L, K))
+    : f === "assi" ? tr("Prendi un foglio e misura i due assi con una riga rigida, da una lineetta all'altra. Leggi anche il mezzo millimetro.") : f === "segni" ? tr("Misura tra le linee dei segni a squadra negli angoli, con una riga rigida. Leggi anche il mezzo millimetro.")
+    : f === "tacca" ? tr("Scrivi la tacca dove arriva il bordo della tessera, anche con mezzo millimetro.") : tr("Prendi un bancomat, una patente o una tessera sanitaria: sono tutte larghe 85,6 mm. Metti un bordo sullo 0 della barra in basso: l'altro deve cadere tra la tacca 85 e la 86.");
+  $("nStampa").textContent = storta ? tr("Ristampa scegliendo «Dimensioni effettive» o «100%», mai «Adatta alla pagina». Poi ricontrolla.") : mis ? tr("Basta un foglio per ogni volta che hai stampato. Se usi un metro, parti dalla tacca dei 10 cm: il gancio ha gioco.") : tessera ? tr("Così si vedono solo gli errori grossi: se trovi una riga è meglio.") : "";
+  $("lLungo").hidden = $("lCorto").hidden = !mis; $("lTacca").hidden = f !== "tacca"; $("sLungo").textContent = tr("Asse lungo, in millimetri ({0})", L); $("sCorto").textContent = tr("Asse corto, in millimetri ({0})", K); for (const i of ["iLungo", "iCorto", "iTacca"]) $(i).value = ""; $("eStampa").textContent = "";
+  $("bStampaSi").textContent = storta ? tr("Ristampo e torno dopo") : f === "tessera" ? tr("Sì, arriva lì") : tr("Avanti");
+  $("bStampaNo").hidden = f === "tacca"; $("bStampaNo").className = mis ? "testo" : ""; $("bStampaNo").textContent = storta ? tr("Sono già attaccati: continuo") : f === "tessera" ? tr("No, arriva altrove") : f === "assi" ? tr("I miei fogli non hanno gli assi") : tr("I miei fogli hanno gli assi");
+  $("bStampaSenza").hidden = storta || f === "tacca"; $("bStampaSenza").textContent = f === "tessera" ? tr("Non posso controllare adesso") : tr("Non ho una riga"); show("stampa"); if (f === "tacca") $("iTacca").focus();
+}
+function stampaFoto(f) {
+  fase = f; const ok = f === "fatta", s = st.stampa || {}; $("tStampa").textContent = ok ? tr("Stampa controllata") : tr("Controlla la stampa"); $("dStampa").innerHTML = ok ? "" : disegnoCarta();
+  $("pStampa").textContent = !ok ? tr("Appoggia un foglio ben disteso su un piano che non sia bianco: un tavolo scuro o il pavimento. Poi fagli tre foto dall'alto, da circa un metro.")
+    : s.esito === "ok" ? tr("I fogli sono stampati al 100%: si può cominciare.") : tr("La stampa differisce di {0}%: la correggo io, non serve ristampare.", num(100 * Math.max(Math.abs(s.lungo / C.FOGLIO.assi[0] - 1), Math.abs(s.corto / C.FOGLIO.assi[1] - 1)), 1));
+  $("nStampa").textContent = ok ? tr("Vale per i fogli stampati insieme a questo. Se ne hai stampati altri in un altro momento, controlla anche quelli.") : tr("Il foglio A4 fa da riga: non serve misurare niente. Se la carta si arriccia, metti una moneta su ogni angolo.");
+  $("lLungo").hidden = $("lCorto").hidden = $("lTacca").hidden = true; $("eStampa").textContent = ""; $("bStampaSi").textContent = ok ? tr("Avanti") : tr("Apri la fotocamera");
+  $("bStampaNo").hidden = false; $("bStampaNo").className = ok ? "testo" : ""; $("bStampaNo").textContent = ok ? tr("Controlla un altro foglio") : tr("Usa l'app Fotocamera"); $("bStampaSenza").hidden = ok; $("bStampaSenza").textContent = tr("Preferisco misurare con una riga"); show("stampa");
+}
+async function stampata(s) { st.stampa = s; await db.save(); preparati(); }
+$("bStampaSi").onclick = async () => {
+  if (fase === "foto") { carta = []; return apriViva(); } if (fase === "fatta") return preparati();
+  if (fase === "storta") { try { localStorage.setItem("ristampa", JSON.stringify({ barca: st.barca, modello: st.modello, anno: st.anno })); } catch { /* li riscrive */ } return casa(); }                                                      // al ritorno la domanda si ripete
+  if (fase === "tessera") return stampata({ esito: "ok", metodo: "tessera", mm: 100 });
+  const v = (i) => parseFloat($(i).value.replace(",", ".")), s = fase === "tacca" ? C.conTessera(v("iTacca")) : C.stampa(fase, v("iLungo"), v("iCorto"));
+  if (s.errore) { $("eStampa").textContent = s.errore === "discordi" ? tr("Le due misure non vanno d'accordo tra loro: ricontrollale tutte e due.") : tr("I numeri non tornano: scrivi i millimetri, per esempio {0}.", fase === "tacca" ? "85,5" : num(C.FOGLIO[fase][0] + 0.5, 1)); return; }
+  pronta = s; if (s.esito === "diversa") controllaStampa("storta"); else stampata(s);
+};
+$("bStampaNo").onclick = () => (fase === "foto" ? ((carta = []), apriNativa()) : fase === "fatta" ? controllaStampa("foto") : fase === "storta" ? stampata(pronta) : controllaStampa({ assi: "segni", segni: "assi", tessera: "tacca" }[fase]));
+$("bStampaSenza").onclick = () => (fase === "foto" ? controllaStampa("assi") : fase === "tessera" ? stampata({ esito: "non controllata" }) : controllaStampa("tessera"));
+/** Il foglio con le due misure da prendere. */
+function disegnoFoglio(m) {
+  const q = [36, 126].flatMap((x) => [49, 124, 199].map((y) => `<rect x="${x}" y="${y}" width="48" height="48" fill="#b9c4c6"/>`)).join(""), [L, K] = C.FOGLIO[m], a = m === "assi", x = a ? 20 : 8, y = a ? 20.5 : 8, y0 = (297 - L) / 2, x0 = (210 - K) / 2;
+  const segni = [[8, 8, 1, 1], [202, 8, -1, 1], [8, 289, 1, -1], [202, 289, -1, -1]].map(([u, v, i, j]) => `M${u + 14 * i} ${v}H${u}V${v + 14 * j}`).join(""), t = (s, u, v, g) => `<g transform="translate(${u} ${v})${g ? " rotate(-90)" : ""}"><rect x="-20" y="-9" width="40" height="18" rx="4" fill="#d93a0b"/><text y="5" text-anchor="middle" fill="#fff">${s}</text></g>`;
+  return `<svg class="disegno" viewBox="-8 -4 226 305" aria-hidden="true" font-family="system-ui,sans-serif" font-size="14" font-weight="800"><rect width="210" height="297" fill="#fff" stroke="#0b1f24" stroke-width="2"/>${q}<path d="${segni}" stroke="#0b1f24" stroke-width="${a ? 1 : 2.5}" fill="none"/>
+    <path d="M${x} ${y0}V${y0 + L}M${x - 6} ${y0}h12M${x - 6} ${y0 + L}h12M${x0} ${y}H${x0 + K}M${x0} ${y - 6}v12M${x0 + K} ${y - 6}v12" stroke="#d93a0b" stroke-width="3" fill="none"/>${t(L, x + (a ? 0 : 6), 186, true)}${t(K, 105, y + (a ? 0 : 6))}</svg>`;
+}
+/** Foglio su un tavolo scuro visto dall'alto, col telefono sopra: una posizione piena e due spostate di un palmo. */
+function disegnoCarta() {
+  const q = [0, 1, 2].flatMap((r) => [0, 1].map((c) => `<rect x="${143 + 27 * c}" y="${43 + 27 * r}" width="18" height="18" fill="#0b1f24"/>`)).join(""), tel = (x, y, pieno) => `<g transform="translate(${x} ${y})"><rect x="-58" y="-28" width="116" height="56" rx="9" fill="${pieno ? "#8fd3cd" : "none"}" fill-opacity=".55" stroke="${pieno ? "#005c69" : "#8fd3cd"}" stroke-width="4"${pieno ? "" : " stroke-dasharray=\"9 7\""}/>${pieno ? `<circle cx="42" cy="0" r="6" fill="#005c69"/>` : ""}</g>`;
+  return `<svg class="disegno" viewBox="0 0 330 170" aria-hidden="true"><rect width="330" height="170" rx="14" fill="#5b4636"/><rect x="125" y="28" width="81" height="114" fill="#fff"/>${q}<path d="M125 21v-8M206 21v-8M125 17h81M118 28h-8M118 142h-8M114 28v114" stroke="#ff8a5c" stroke-width="3" fill="none"/>${tel(222, 62)}${tel(210, 128)}${tel(165, 85, true)}</svg>`;
+}
+/** La barra 0-100 con una tessera appoggiata sotto, allineata allo zero. */
+function disegnoTessera() {
+  const x0 = 30, k = 3.2, X = (mm) => x0 + mm * k, tacche = [...Array(101)].map((_, i) => `M${X(i)} 60v${i % 10 ? i % 5 ? -7 : -11 : -17}`).join(""), numeri = [...Array(11)].map((_, i) => `<text x="${X(i * 10)}" y="36" text-anchor="middle">${i * 10}</text>`).join("");
+  return `<svg class="disegno" viewBox="0 14 390 158" aria-hidden="true" font-family="system-ui,sans-serif" font-size="13" font-weight="700" fill="#0b1f24"><path d="M${x0} 60H${X(100)}${tacche}" stroke="#0b1f24" stroke-width="1.4" fill="none"/>${numeri}<rect x="${x0}" y="68" width="${85.6 * k}" height="92" rx="10" fill="#8fd3cd" stroke="#0b1f24" stroke-width="3"/><rect x="${x0 + 18}" y="92" width="40" height="30" rx="5" fill="#fff" stroke="#0b1f24" stroke-width="2"/><path d="M${X(85.6)} 40V166" stroke="#d93a0b" stroke-width="3"/></svg>`;
+}
+$("bCamera").onclick = () => { modo = "viva"; if (!oltre()) apriViva(); }; $("bNativa").onclick = () => { modo = "nativa"; if (!oltre()) apriNativa(); }; $("scatta").onclick = () => viva.scatta();
+document.querySelectorAll(".salta").forEach((b) => { b.onclick = async () => { await salta(); if (!oltre() && modo === "nativa") apriNativa(); }; });
 document.querySelectorAll(".urtato").forEach((b) => { b.onclick = () => (sv.shots.length ? chiediMosso(null) : null); });
-document.querySelectorAll(".avanti").forEach((b) => { b.onclick = fineFoto; });
-document.querySelector(".esci").onclick = () => show("prepara");
+document.querySelectorAll(".avanti").forEach((b) => { b.onclick = () => (carta ? uscita() : fineFoto()); });
+document.querySelector(".esci").onclick = () => uscita();
 const altre = async () => {
   if (calibra()) { st.tappa = "foto"; sv.skips = st.salti = {}; pronto = null; await db.save(); if (sv.done()) return fine(); return scattare(); }
   st.tappa = sv.complete() ? (st.bordo < BORDI.length ? "bordo" : "foto") : "foto"; if (sv.complete() && st.bordo >= BORDI.length) { st.bordo = 0; st.tappa = "bordo"; } sv.skips = st.salti = {}; pronto = null; await db.save(); scattare(); };
-$("bTorna").onclick = altre; $("bAncora").onclick = altre; $("bComunque").onclick = misure;
-$("bCancella").onclick = async () => { if (confirm(tr("Cancellare tutte le foto da questa pagina? Fallo solo dopo la nostra conferma."))) { await db.clear(); location.reload(); } };
+$("bTorna").onclick = altre; $("bAncora").onclick = altre; $("bComunque").onclick = () => misure(); $("bMetro").onclick = () => misure(true);
+$("bCancella").onclick = () => cancella(st);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && viva.on) { viva.prev = null; $("video").play().catch(() => {}); } });
 
 /** Il link per il cliente porta nome e fogli dopo il #: non arrivano al server. */
-function daLink() { const p = new URLSearchParams(location.hash.slice(1)), o = {}; if (p.has("calibra")) return { scopo: "calibra" }; if (p.get("barca")) o.barca = p.get("barca").slice(0, 60); const f = C.parseSheets(p.get("fogli")); if (f.length) o.fogli = f; return o; }
+function daLink() { const p = new URLSearchParams(location.hash.slice(1)), o = {}; if (p.has("calibra")) return { scopo: "calibra" }; if (p.get("barca")) o.barca = p.get("barca").slice(0, 60); if (p.get("modello")) o.modello = p.get("modello").slice(0, 60); if (/^\d{4}$/.test(p.get("anno") || "")) o.anno = p.get("anno"); if (p.get("email")) o.email = p.get("email").slice(0, 120); const f = C.parseSheets(p.get("fogli")); if (f.length) { o.fogli = f; o.auto = false; } if (p.get("stampa") === "ok") o.stampa = { esito: "ok", mm: null, metodo: "fornitore" }; return o; }
 if (ponte && ponte.parole) ponte.parole(tr("Sì"), tr("No"), tr("Manda le foto con"));
 $("lingua").value = Lingue.codice; $("lingua").onchange = (e) => { Lingue.scegli(e.target.value); location.reload(); };
 (async () => {
-  try { st = await db.state(); } catch (e) { console.error(e); $("inizio").hidden = false; $("bInizia").disabled = true; $("saluto").textContent = tr("Esci dalla navigazione privata"); return; }
-  if (st && st.n) {
-    sv = crea(); sv.skips = st.salti || {}; for (const f of await db.all()) { sv.add(f.views, { n: f.n, px: f.px }); if (calibra() && st.viste === 12) sv.shots.at(-1).i = f.i; if (f.marker && !f.dubbio) rif = [...rif, f.marker].slice(-6); }
-    for (const m of st.spostati || []) sv.moved(m.foglio, sv.shots.findIndex((s) => s.n === m.dopo));
-    $("bRiprendi").hidden = false; $("bRiprendi").textContent = tr("Riprendi: {0} foto già fatte", st.n); $("bRiprendi").className = "si"; $("bInizia").className = ""; $("bInizia").textContent = tr("Ricomincia da capo");
-  } else st = { ...nuovo(), ...daLink() };
-  if (st.scopo !== daLink().scopo && !st.n) st = { ...nuovo(), ...daLink() };
-  adatta();
-  if (calibra()) { $("saluto").textContent = tr("Calibra il telefono"); $("pInizio").textContent = tr("Una volta sola per telefono. Serve il foglio con la scacchiera, stampato e incollato su un supporto piatto e rigido. Si fanno 12 foto."); $("bInizia").textContent = st.n ? tr("Ricomincia da capo") : tr("Comincia"); }
-  if (!calibra() && st.barca) $("saluto").textContent = tr("Fotografa {0}", st.barca);
-  show("inizio");
-  if (ponte && !st.n) { $("bScopo").hidden = false; $("bScopo").textContent = calibra() ? tr("Torna alle foto della barca") : tr("Calibra questo telefono"); }      // nell'app non c'e' un indirizzo a cui aggiungere #calibra
+  try { await casa(); } catch (e) { console.error(e); show("inizio"); $("bInizia").disabled = $("bScopo").disabled = true; $("saluto").textContent = tr("Esci dalla navigazione privata"); return; }
   if (!ponte && "serviceWorker" in navigator && isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
 }
