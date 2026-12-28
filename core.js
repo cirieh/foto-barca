@@ -282,14 +282,19 @@ class Survey {
   }
   /** Ne manca ancora qualcuno: lo dice il cliente, oppure sono meno delle superfici da rilevare. */
   mancano() { return this.ancora || this.sheets.length + this.targets.length < this.attesi; }
-  /** Differenza d'altezza tra due fogli o target, vista dal piano dei fogli: {alto, mm}, oppure null. Approssimata, qualche centimetro. */
+  /** Differenza d'altezza tra due fogli o target, vista dal piano dei fogli: {alto, mm, su}, oppure null; su: di quanto b e' piu' in alto di a, col segno. Approssimata, qualche centimetro. */
   dislivello(a, b) {
     const W = this.map(), P = [a, b].map((l) => (isTarget(l) ? this.spot(l) : W[l] && W[l].t)); if (!P[0] || !P[1]) return null;
-    const v = P[1].map((x, i) => x - P[0][i]), h = [a, b].filter((l) => !isTarget(l)).map((l) => Math.abs(dot(v, W[l].R.map((r) => r[2]))));
-    return h.length ? { alto: Math.min(...h), mm: norm(v) } : null;
+    const v = P[1].map((x, i) => x - P[0][i]), h = [a, b].filter((l) => !isTarget(l)).map((l) => dot(v, W[l].R.map((r) => r[2]))).sort((p, q) => Math.abs(p) - Math.abs(q));
+    return h.length ? { alto: Math.abs(h[0]), mm: norm(v), su: h[0] } : null;
   }
   /** Coppia di pezzi che non puo' stare sulla stessa superficie: di solito il cliente ha toccato la lettera sbagliata. */
   discordi(L) { for (const [i, a] of L.entries()) for (const b of L.slice(i + 1)) { const d = this.dislivello(a, b); if (d && d.alto > Math.max(100, 0.12 * d.mm)) return [a, b]; } return null; }
+  /** Gradini elencati dal primo all'ultimo, ognuno coi suoi pezzi: 1 se salgono, -1 se scendono, 0 se sono mescolati o non si capisce. */
+  verso(L) {
+    const s = L.slice(1).map((b, i) => { const d = L[i].length && b.length && this.dislivello(L[i][0], b[0]); return d && Math.abs(d.su) > 50 ? Math.sign(d.su) : 0; });
+    return s.length && s.every((x) => x === s[0]) ? s[0] : 0;
+  }
   alone() { return this.levels().filter((g) => g.length === 1).map((g) => g[0]); }
 
   /** Direzioni diverse gia' riprese per un foglio. */

@@ -1,7 +1,7 @@
 /* Ripresa guidata: schermate, fotocamera, archivio sul telefono, invio. La logica e' in core.js. */
 "use strict";
 {
-const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.16.1", tr = Lingue.tr;
+const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.16.2", tr = Lingue.tr;
 const ponte = window.Ponte || null;                // presente solo nell'app Android (android/): permessi, schermo, salvataggio e invio
 const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati", "superfici", "assegna", "scoperte"];
 const BORDI = [["prua", "Vai a prua (davanti)"], ["dritta", "Vai sul lato destro"], ["poppa", "Vai a poppa (dietro)"], ["sinistra", "Vai sul lato sinistro"]];
@@ -827,7 +827,7 @@ function disegnoSup(t) {
 }
 function elencoSuperfici(dopo = false) {
   dopoElenco = dopo; if (!st.superfici) st.superfici = [{ tipo: "pavimento", nome: "", pezzi: [] }];
-  $("lSuperfici").innerHTML = Object.keys(SUPERFICI).map((t) => `<li data-t="${t}">${disegnoSup(t)}<b>${tr(SUPERFICI[t][0])}</b><div><button type="button" data-d="-1" aria-label="${tr("Togli: {0}", tr(SUPERFICI[t][0]))}">−</button><output></output><button type="button" data-d="1" aria-label="${tr("Aggiungi: {0}", tr(SUPERFICI[t][0]))}">+</button></div></li>`).join("");
+  $("lSuperfici").innerHTML = Object.keys(SUPERFICI).map((t) => `<li data-t="${t}">${disegnoSup(t)}<b>${tr(SUPERFICI[t][0])}${t === "gradino" ? `<small>${tr("Il numero 1 è il più basso")}</small>` : ""}</b><div><button type="button" data-d="-1" aria-label="${tr("Togli: {0}", tr(SUPERFICI[t][0]))}">−</button><output></output><button type="button" data-d="1" aria-label="${tr("Aggiungi: {0}", tr(SUPERFICI[t][0]))}">+</button></div></li>`).join("");
   contaSuperfici(); show("superfici");
 }
 function contaSuperfici() {
@@ -847,9 +847,22 @@ function assegna(fine = false) {
   const S = superfici(), i = S.findIndex((s) => !s.pezzi.length); if (i < 0) controllaSup(); else chiediSup(i);
 }
 function chiediSup(i) {
-  iSup = i; avvisato = ""; const s = st.superfici[i], n = quante(s.tipo); $("nAssegna").textContent = tr("Superficie {0} di {1}", i + 1, st.superfici.length); $("tAssegna").textContent = superfici()[i].nome;
+  iSup = i; avvisato = ""; const s = st.superfici[i], n = quante(s.tipo); $("nAssegna").textContent = tr("Superficie {0} di {1}", i + 1, st.superfici.length); titoloSup();
+  const g = s.tipo === "gradino" && n > 1; $("dAssegna").hidden = !g; if (g) $("dAssegna").innerHTML = disegnoGradino(st.superfici.filter((x) => x.tipo === "gradino").indexOf(s), n);
   $("pAssegna").textContent = tr("Tocca i fogli e i target che stanno qui sopra.") + (s.tipo === "gradino" && n > 1 ? ` ${tr("Conta i gradini dal basso: il primo è il più basso.")}` : "");
   $("iAssegna").value = s.nome; $("iAssegna").placeholder = nomeSup(s); $("eAssegna").textContent = ""; pezziSup(); show("assegna");
+}
+/** "Gradino 1: il piu' basso". Contarli dall'alto viene spontaneo (Marco l'ha fatto due volte), percio' si dice, si disegna e alla fine si controlla. */
+function titoloSup() {
+  const s = st.superfici[iSup], G = st.superfici.filter((x) => x.tipo === "gradino"), k = G.indexOf(s), n = superfici()[iSup].nome;
+  $("tAssegna").textContent = G.length < 2 || k < 0 ? n : k === 0 ? tr("{0}: il più basso", n) : k === G.length - 1 ? tr("{0}: il più alto", n) : n;
+}
+/** Scala vista di lato, col gradino da indicare in rosso e i numeri dal basso. */
+function disegnoGradino(k, n) {
+  const w = Math.min(64, 300 / n), h = Math.min(26, 110 / n), W = w * n + 8, H = h * n + 34, x = (i) => 4 + i * w, y = (i) => H - 6 - (i + 1) * h, f = Math.min(17, w * 0.55);
+  let d = `M4 ${H - 6}`; for (let i = 0; i < n; i++) d += `V${y(i)}H${x(i + 1)}`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${tr("Gradino {0} contando dal basso", k + 1)}" style="max-width:${W}px"><path d="${d}V${H - 6}Z" fill="#e3f0f1" stroke="#0b1f24" stroke-width="2.5" stroke-linejoin="round"/>` +
+    `<path d="M${x(k) + 3} ${y(k)}H${x(k + 1) - 3}" stroke="#d93a0b" stroke-width="7" stroke-linecap="round"/>` + Array.from({ length: n }, (_, i) => `<text x="${x(i) + w / 2}" y="${y(i) - 7}" text-anchor="middle" font-size="${f}" font-weight="${i === k ? 800 : 500}" fill="${i === k ? "#b42e07" : "#4b6066"}">${i + 1}</text>`).join("") + "</svg>";
 }
 function pezziSup() { const s = st.superfici[iSup]; $("lAssegna").innerHTML = presenti().map((l) => casella(l, s.pezzi.includes(l))).join(""); for (const b of $("lAssegna").children) b.classList.toggle("altrove", st.superfici.some((x) => x !== s && x.pezzi.includes(b.dataset.l))); }
 $("lAssegna").onclick = (e) => {
@@ -857,7 +870,7 @@ $("lAssegna").onclick = (e) => {
   for (const x of st.superfici) x.pezzi = x.pezzi.filter((q) => q !== l); if (!c) s.pezzi.push(l);        // un foglio sta su una superficie sola
   s.pezzi.sort(C.byName); $("eAssegna").textContent = ""; pezziSup(); $("lAssegna").querySelector(`[data-l="${l}"]`).focus();
 };
-$("iAssegna").onchange = () => { const s = st.superfici[iSup]; s.nome = $("iAssegna").value.trim(); $("tAssegna").textContent = superfici()[iSup].nome; };
+$("iAssegna").onchange = () => { const s = st.superfici[iSup]; s.nome = $("iAssegna").value.trim(); titoloSup(); };
 async function prossimaSup() { st.superfici[iSup].nome = $("iAssegna").value.trim(); pronto = null; const g = db.save(); if (iSup + 1 < st.superfici.length) chiediSup(iSup + 1); else controllaSup(); await g; }      // subito: un doppio tocco non salta una domanda
 $("bAssegna").onclick = () => {
   const p = superfici()[iSup].pezzi, k = p.join(); if (!p.length) { $("eAssegna").textContent = tr("Tocca almeno un foglio, oppure premi «Qui non c'è niente»."); return; }
@@ -869,14 +882,25 @@ $("bNiente").onclick = () => { st.superfici[iSup].pezzi = []; prossimaSup(); };
 $("bElencoSup").onclick = () => { st.superfici[iSup].nome = $("iAssegna").value.trim(); elencoSuperfici(true); };
 /** Dopo l'ultima domanda: superfici rimaste senza niente, poi fogli che non stanno su nessuna. */
 function controllaSup() {
-  const S = superfici(), no = S.filter((s) => !s.pezzi.length), fuori = presenti().filter((l) => !S.some((s) => s.pezzi.includes(l))); if (!no.length && !fuori.length) return assegnate();
+  const S = superfici(), no = S.filter((s) => !s.pezzi.length), fuori = presenti().filter((l) => !S.some((s) => s.pezzi.includes(l))); if (!no.length && !fuori.length) return alRovescio() ? chiediVerso() : assegnate();
   const a = !!no.length; $("scoperte").dataset.caso = a ? "vuote" : "fuori"; $("tScoperte").textContent = a ? tr("Qui manca un foglio") : tr("Questi dove sono?");
   voci($("lScoperte"), a ? no.map((s) => [s.nome, ""]) : [[fuori.map(C.label).join(", "), tr("Non stanno su nessuna delle superfici indicate.")]]);
   $("pScoperte").textContent = a ? tr("Attaccane uno adesso, con una lettera non ancora usata, oppure tre target. Non toccare quelli già attaccati: ti chiederò solo le foto che servono.") : tr("Se hai dimenticato una superficie, aggiungila all'elenco.");
   $("bScoperte").textContent = a ? tr("Attaccati: torno a fotografare") : tr("Aggiungi una superficie"); show("scoperte");
 }
+const gradini = () => st.superfici.filter((s) => s.tipo === "gradino");
+/** Le altezze misurate dicono che il gradino 1 e' il piu' alto. */
+const alRovescio = () => { const G = gradini(); return G.length > 1 && !st.versoVisto && sv.verso(G.map((s) => s.pezzi.filter((l) => presenti().includes(l)))) < 0; };
+function chiediVerso() {
+  $("scoperte").dataset.caso = "verso"; $("tScoperte").textContent = tr("Hai contato i gradini dall'alto"); const G = gradini();
+  voci($("lScoperte"), [[tr("Il gradino 1 deve essere il più basso"), tr("Dalle foto risulta che {0} è il più alto.", G[0].pezzi.map(C.label).join(", "))]]);
+  $("pScoperte").textContent = tr("Posso rimettere io i numeri in ordine: i fogli non si toccano."); $("bScoperte").textContent = tr("Sì, metti in ordine"); show("scoperte");
+}
+/** Si scambia tutto, nomi scritti dal cliente compresi: "Primo" resta sul foglio a cui l'ha dato. */
+async function raddrizza() { const G = gradini(), V = G.map(({ nome, pezzi }) => ({ nome, pezzi })).reverse(); G.forEach((s, i) => Object.assign(s, V[i])); await assegnate(); }
 async function cercaScoperte() { const n = superfici().filter((s) => !s.pezzi.length).length; st.ancora = sv.ancora = true; st.attesi = sv.attesi = presenti().length + n; st.assegnate = false; st.tappa = "foto"; pronto = null; await db.save(); scattare(); }
-$("bScoperte").onclick = () => ($("scoperte").dataset.caso === "vuote" ? cercaScoperte() : elencoSuperfici(true)); $("bScoperteNo").onclick = () => assegnate();
+$("bScoperte").onclick = () => ($("scoperte").dataset.caso === "vuote" ? cercaScoperte() : $("scoperte").dataset.caso === "verso" ? raddrizza() : elencoSuperfici(true));
+$("bScoperteNo").onclick = () => { if ($("scoperte").dataset.caso === "verso") st.versoVisto = true; else if (alRovescio()) return chiediVerso(); return assegnate(); };
 async function assegnate() { st.assegnate = true; if (st.tappa === "superfici") st.tappa = sv.done() ? dopoFogli() : "foto"; pronto = null; await db.save(); if (daAssegna) fineFoto(); else if (!oltre()) scattare(); }
 // ------------------------------------------------------------------ controllo della stampa, separato dalla ripresa
 /** Fasi: foto (tre foto a un foglio su un piano scuro: la carta A4 fa da riga), fatta (il risultato), assi (due misure sul foglio), segni (lo stesso, tra i segni negli angoli dei fogli senza assi), tessera (senza riga), tacca (dove arriva la tessera), storta (non e' al 100%). */

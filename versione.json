@@ -1,14 +1,14 @@
 {
- "versione": "0.16.1",
- "codice": 19,
- "file": "Foto_barca_0.16.1.apk",
- "sha256": "fe78b51d4d59ef651ce2b77e474a51235584273210e4d163f83764ba0e3136e9",
+ "versione": "0.16.2",
+ "codice": 20,
+ "file": "Foto_barca_0.16.2.apk",
+ "sha256": "e980295680684101a1542d39d9441d6ee48959b95a651e7e7f5cd9af94b67d0e",
  "byte": 177511,
  "novita": {
-  "it": "Flash: spento, acceso oppure confronto, con due foto uguali senza e con la luce e la tabella delle differenze.",
-  "en": "Flash: off, on or compare, with two identical photos without and with the light and a table of the differences.",
-  "fr": "Flash : non, oui ou comparer, avec deux photos identiques sans et avec la lumière et le tableau des différences.",
-  "de": "Blitz: aus, an oder Vergleich, mit zwei gleichen Fotos ohne und mit Licht und einer Tabelle der Unterschiede.",
-  "es": "Flash: no, sí o comparar, con dos fotos iguales sin y con la luz y la tabla de diferencias."
+  "it": "Gradini: il disegno mostra quale indicare, dal più basso, e l'app corregge se li hai contati dall'alto.",
+  "en": "Steps: a drawing shows which one to choose, from the lowest, and the app fixes it if you counted from the top.",
+  "fr": "Marches : un dessin montre laquelle indiquer, à partir de la plus basse, et l'application corrige si vous avez compté depuis le haut.",
+  "de": "Stufen: Eine Zeichnung zeigt, welche gemeint ist, von der untersten an, und die App korrigiert, wenn von oben gezählt wurde.",
+  "es": "Escalones: un dibujo muestra cuál indicar, desde el más bajo, y la app lo corrige si has contado desde arriba."
  }
 }

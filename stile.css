@@ -120,3 +120,4 @@ input,select{font:inherit;width:100%;min-height:56px;padding:10px 14px;border:2p
 #bFlash{position:absolute;right:calc(132px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-height:48px;padding:8px 14px;border:0;border-radius:12px;background:#fff;color:var(--ink);font-size:15px}
 #bFlash.acceso{background:#ffd84a}#bFlash[hidden]{display:none}
 #confronto{margin-bottom:20px}#nSenza,#nCon{margin:8px 0 4px;font-weight:700}
+#dAssegna{margin:0 0 12px}#dAssegna svg{display:block;width:100%;height:auto}.conta small{display:block;font-size:15px;font-weight:500;color:var(--tenue)}
