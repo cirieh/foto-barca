@@ -587,6 +587,15 @@ class Calib {
 // ------------------------------------------------------------------ nitidezza
 /** Bordi piu' larghi del limite = foto mossa o fuori fuoco. Il limite cresce con la risoluzione. */
 const sharpLimit = (w) => Math.max(4.5, 5.5 * w / 4000);
+/** Coppie {senza, con} di {marker, px, tempo, iso} -> valori tipici e chi si legge meglio. Prima contano i quadrati persi (riflessi, buio),
+ *  poi la nitidezza; differenze sotto il 3% dei quadrati e il 10% dei bordi non dicono niente. */
+function confrontaFlash(P) {
+  if (!P.length) return null;
+  const med = (L) => { L = L.filter((x) => x != null).sort((a, b) => a - b); const h = L.length >> 1; return !L.length ? null : L.length % 2 ? L[h] : (L[h - 1] + L[h]) / 2; };
+  const di = (k) => { const L = P.map((p) => p[k]); return { marker: L.reduce((q, x) => q + x.marker, 0), px: med(L.map((x) => x.px)), tempo: med(L.map((x) => x.tempo)), iso: med(L.map((x) => x.iso)) }; };
+  const senza = di("senza"), con = di("con"), m = senza.marker ? con.marker / senza.marker : con.marker ? 2 : 1, q = senza.px && con.px ? con.px / senza.px : 1;
+  return { senza, con, esito: m < 0.97 ? "senza" : m > 1.03 ? "con" : q < 0.9 ? "con" : q > 1.1 ? "senza" : "pari" };
+}
 const sharpness = (edge, w) => { const q = edge / sharpLimit(w); return !(q <= 1) ? "scarsa" : q <= 0.5 ? "ottima" : q <= 0.8 ? "buona" : "al limite"; };
 /** Quanti millimetri copre un pixel della foto sul foglio (media sul foglio). */
 const mmPerPixel = (v, w, h) => 48 / (v.side * Math.max(w, h));
@@ -796,6 +805,6 @@ function parseSheets(s) {
   return [...out].sort();
 }
 
-G.Core = { FOGLIO, stampa, conTessera, carta, stampaDaFoto, guidaCarta, CARTA_FOTO, tipoLente, qualitaJpeg, omografia, medio, isTarget, label, sideOf, byName, sagoma, BW, BH, sharpLimit, sharpness, mmPerPixel, PHONE, precise, findMoved, Calib, VISTE, boardIn, boardCorners, focal, eq, lensType, lensProblem, pickCamera, readExif, LETTERS, NEED, MIN, STILL, letterOf, cornersOf, pose, sheetsIn, speed, Survey, edgeWidth, jpegInfo, exifSegment, crc32, zip, toMm, parseSheets, mul, inv };
+G.Core = { FOGLIO, stampa, conTessera, carta, stampaDaFoto, guidaCarta, CARTA_FOTO, tipoLente, qualitaJpeg, omografia, medio, isTarget, label, sideOf, byName, sagoma, BW, BH, sharpLimit, sharpness, confrontaFlash, mmPerPixel, PHONE, precise, findMoved, Calib, VISTE, boardIn, boardCorners, focal, eq, lensType, lensProblem, pickCamera, readExif, LETTERS, NEED, MIN, STILL, letterOf, cornersOf, pose, sheetsIn, speed, Survey, edgeWidth, jpegInfo, exifSegment, crc32, zip, toMm, parseSheets, mul, inv };
 if (typeof module !== "undefined") module.exports = G.Core;
 })(typeof self !== "undefined" ? self : globalThis);

@@ -112,6 +112,7 @@
   <div class="istr" id="istr"><svg class="freccia" id="freccia" viewBox="0 0 48 48" hidden aria-hidden="true"><path d="M24 4 42 24H31v20H17V24H6z" fill="currentColor"/></svg><div><strong role="status"></strong><span></span></div></div>
   <div class="pianta" aria-hidden="true"></div>
   <button id="dati" aria-label="Dettagli delle foto"></button>
+  <button class="mini" id="bFlash" hidden></button>
   <div class="lato">
     <button class="testo salta">Qui non posso</button>
     <button class="mini urtato" data-per="barca">Ho urtato un foglio</button>
@@ -184,13 +185,16 @@
   <h1>Foto fatte</h1>
   <p id="pFoto"></p>
   <p class="nota" id="nTelefono"></p>
+  <div id="confronto" hidden><h2>Con e senza flash</h2><p id="pFlash"></p><table><thead><tr><th></th><th>Senza</th><th>Col flash</th></tr></thead><tbody id="cFlash"></tbody></table></div>
   <div class="galleria" id="lFoto"></div>
   <div class="fondo"><button class="si" id="bFotoIndietro">Torna indietro</button></div>
 </section>
 
 <section class="schermo" id="scheda" hidden>
   <h1 id="tScheda"></h1>
+  <p class="nota" id="nSenza" hidden>Senza flash</p>
   <img id="iScheda" alt="">
+  <div id="sFlash" hidden><p class="nota" id="nCon">Col flash</p><img id="iFlash" alt=""><table><thead><tr><th></th><th>Senza</th><th>Col flash</th></tr></thead><tbody id="cCoppia"></tbody></table></div>
   <dl id="lScheda"></dl>
   <p class="nota" id="nScheda">Il telefono non ha lasciato nella foto i dati di scatto (tempo, ISO, focale).</p>
   <h2 id="tFogli2">Fogli in questa foto</h2>

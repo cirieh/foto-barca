@@ -1,7 +1,7 @@
 /* Ripresa guidata: schermate, fotocamera, archivio sul telefono, invio. La logica e' in core.js. */
 "use strict";
 {
-const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.15.0", tr = Lingue.tr;
+const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.16.1", tr = Lingue.tr;
 const ponte = window.Ponte || null;                // presente solo nell'app Android (android/): permessi, schermo, salvataggio e invio
 const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati", "superfici", "assegna", "scoperte"];
 const BORDI = [["prua", "Vai a prua (davanti)"], ["dritta", "Vai sul lato destro"], ["poppa", "Vai a poppa (dietro)"], ["sinistra", "Vai sul lato sinistro"]];
@@ -46,7 +46,7 @@ const db = {
   save: () => { st.modificato = new Date().toISOString(); return db.do("lavori", "readwrite", (s) => s.put(st)); },
   async togli(id) { await db.do("scatti", "readwrite", (s) => s.delete(IDBKeyRange.bound([id], [id, []]))); await db.do("lavori", "readwrite", (s) => s.delete(id)); },
 };
-const nuovo = () => ({ id: Date.now(), barca: "", modello: "", anno: "", email: "", lente: "", superfici: null, assegnate: false, attesi: 0, fogli: [], auto: true, confermati: false, ancora: false, tolti: [], target: [], bordo: 0, bordoFoto: 0, tappa: "fogli", w: 0, h: 0, verso: null, misure: [], stampa: null, senzaMetro: false, salti: {}, n: 0, metodo: "", spostati: [], fermi: [], viste: 12, telefono: "", creato: new Date().toISOString() });
+const nuovo = () => ({ id: Date.now(), barca: "", modello: "", anno: "", email: "", lente: "", flash: "no", superfici: null, assegnate: false, attesi: 0, fogli: [], auto: true, confermati: false, ancora: false, tolti: [], target: [], bordo: 0, bordoFoto: 0, tappa: "fogli", w: 0, h: 0, verso: null, misure: [], stampa: null, senzaMetro: false, salti: {}, n: 0, metodo: "", spostati: [], fermi: [], viste: 12, telefono: "", creato: new Date().toISOString() });
 
 /** Rilievo di una barca oppure calibrazione del telefono: stesso percorso, richieste diverse. */
 const calibra = () => st.scopo === "calibra", crea = () => (calibra() ? new C.Calib() : new C.Survey(st.fogli, st)), vedi = (m, w, h) => (calibra() ? C.boardIn(m, w, h) : C.sheetsIn(m, w, h));
@@ -89,7 +89,7 @@ const miniatura = (bmp) => { const w = 480, h = Math.round(w * bmp.height / bmp.
 const inJpeg = (src, w, h) => new Promise((ok, no) => { const t = tela(w, h); t.getContext("2d").drawImage(src, 0, 0); t.toBlob((b) => (b ? ok(b) : no(new Error("foto non salvata"))), "image/jpeg", 0.95); });
 
 /** Controlla e salva una foto. Ritorna {ok, titolo, testo, views, w, h}. Il giudizio e' sulla foto, non sull'anteprima. */
-async function accetta(blob, verso, metodo, scatto = null) {
+async function accetta(blob, verso, metodo, scatto = null, lampo = "") {
   const no = (titolo, testo, views = {}) => ({ ok: false, titolo, testo, views });
   let bmp; try { bmp = await createImageBitmap(blob); } catch { return no(tr("Foto non leggibile"), tr("Scatta ancora.")); }
   try {
@@ -112,7 +112,7 @@ async function accetta(blob, verso, metodo, scatto = null) {
     rifiuti = 0;
     const d = new Date(), z = (v) => String(v).padStart(2, "0"), data = `${d.getFullYear()}:${z(d.getMonth() + 1)}:${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
     if (!i.exif) blob = new Blob([u8.slice(0, 2), C.exifSegment("webapp", `${st.telefono || st.dichiarato || "telefono"} ${i.w}x${i.h} ${metodo}`, data), u8.slice(2)], { type: "image/jpeg" });
-    const rec = { n: st.n + 1, blob, w: i.w, h: i.h, exif: i.exif, metodo, data, bordo: bordo ? BORDI[st.bordo][0] : "", nitidezza: Math.round(lar * 10) / 10, views, x, dubbio: male, fogli_nitidezza: nitidezzaFogli(bmp, r.markers, r.k, views), scatto, mini: await miniatura(bmp), marker: { w: r.w, h: r.h, markers: r.markers } };
+    const rec = { n: st.n + 1, blob, w: i.w, h: i.h, exif: i.exif, metodo, data, bordo: bordo ? BORDI[st.bordo][0] : "", nitidezza: Math.round(lar * 10) / 10, views, x, dubbio: male, fogli_nitidezza: nitidezzaFogli(bmp, r.markers, r.k, views), scatto, lampo, mini: await miniatura(bmp), marker: { w: r.w, h: r.h, markers: r.markers } };
     st.n = rec.n; st.w = i.w; st.h = i.h; if (st.verso == null) st.verso = verso; st.metodo = metodo;
     if (!st.exif && Object.keys(x).length) st.exif = x;
     rec.focale = foc && foc.sigma < 0.3 ? { mm: Math.round(10 * C.eq(foc.f)) / 10, piu_meno: Math.round(10 * C.eq(foc.f) * foc.sigma) / 10 } : null; rec.qualita = i.exif || metodo !== "fotogramma" ? C.qualitaJpeg(u8) : 95; rec.camera = metodo === "app fotocamera" ? "" : (st.camera || {}).nome || "";
@@ -125,7 +125,7 @@ async function accetta(blob, verso, metodo, scatto = null) {
     st.mandato = ""; await db.save();
     if (navigator.vibrate) navigator.vibrate(60);
     const mosso = calibra() ? null : C.findMoved(sv.shots.map((s) => s.px), sv.since);      // gia' qui, finche' il cliente e' a bordo
-    ultima = rec; return { ok: true, titolo: tr("Presa"), testo: "", views, mosso: mosso && !(st.fermi || []).includes(mosso.sheet) ? mosso : null };
+    ultima = rec; return { ok: true, titolo: tr("Presa"), testo: "", views, lampo: scattato(rec.lampo, rec.exif, x), mosso: mosso && !(st.fermi || []).includes(mosso.sheet) ? mosso : null };
   } finally { bmp.close(); }
 }
 /** Solo un foglio visto di sbieco dice la focale: finche' le ultime foto sono tutte dall'alto resta valida la misura di prima. */
@@ -197,6 +197,42 @@ function pianta(el, goal) {
   el.innerHTML = `<svg viewBox="0 0 196 ${h + righe * 34 + 4}">${leg.map(([a, b]) => `<path d="M${a}L${b}" stroke="#005c69" stroke-width="3" opacity=".35"/>`).join("")}${noti.map((l) => q(l, ...at(l))).join("")}${ignoti.map((l, i) => q(l, 18 + (i % 6) * 32, h + 18 + Math.floor(i / 6) * 34)).join("")}</svg>`;
 }
 
+// ------------------------------------------------------------------ flash
+/** Il flash e' scattato? Lo dice la foto; null se il telefono non lascia i dati, o se la luce era accesa come una torcia. */
+const scattato = (modo, exif, x) => (!modo ? !!(x && x.flash) : x && x.flash ? true : exif && modo === "flash" ? false : null);
+const letti = (views) => Object.values(views || {}).reduce((q, v) => q + (v.n || 0), 0);
+/** Mette accanto all'ultima foto la sua gemella col flash. Serve solo al confronto: nel rilievo entra quella senza. */
+async function affianca(blob, metodo, modo) {
+  const rec = await db.do("scatti", "readonly", (s) => s.get([st.id, st.n])), bmp = await createImageBitmap(blob);
+  try {
+    let u8 = new Uint8Array(await blob.arrayBuffer()), i = C.jpegInfo(u8); if (!i) { blob = await inJpeg(bmp, bmp.width, bmp.height); u8 = new Uint8Array(await blob.arrayBuffer()); i = C.jpegInfo(u8); }
+    const r = await cerca(bmp, bmp.width, bmp.height, LATO_FOTO), views = vedi(r.markers, r.w, r.h), lar = nitidezza(bmp, r.markers, r.k), x = C.readExif(u8);
+    if (!i.exif) blob = new Blob([u8.slice(0, 2), C.exifSegment("webapp", `${st.telefono || st.dichiarato || "telefono"} ${i.w}x${i.h} ${metodo}`, rec.data), u8.slice(2)], { type: "image/jpeg" });
+    rec.flash = { blob, w: i.w, h: i.h, exif: i.exif, x, modo, metodo, scattato: scattato(modo, i.exif, x), nitidezza: isFinite(lar) ? Math.round(lar * 10) / 10 : null, views, fogli_nitidezza: nitidezzaFogli(bmp, r.markers, r.k, views) };
+    await db.put(rec); return rec.flash.scattato !== false;
+  } finally { bmp.close(); }
+}
+const datiFlash = (f) => ({ marker: letti(f.views), px: f.nitidezza, tempo: (f.x || {}).exposure || null, iso: (f.x || {}).iso || null });
+const coppie = (L) => L.filter((f) => f.flash && f.flash.scattato !== false).map((f) => ({ senza: datiFlash(f), con: datiFlash(f.flash) }));
+/** Tabella senza / col flash: una foto sola, oppure i valori tipici di tutte. */
+function tabellaFlash(el, c) {
+  const v = (x, fn) => (x == null ? "–" : fn(x)), R = [[tr("Quadrati letti"), (q) => num(q.marker)], [tr("Bordi sfumati (meno è meglio)"), (q) => v(q.px, (x) => `${num(x, 1)} px`)], [tr("Tempo di posa"), (q) => v(q.tempo, tempo)], ["ISO", (q) => v(q.iso, (x) => num(x))]];
+  el.replaceChildren(...R.map(([t, f]) => { const r = document.createElement("tr"); for (const q of [t, f(c.senza), f(c.con)]) { const d = document.createElement("td"); d.textContent = q; r.append(d); } return r; }));
+}
+const FLASH = { no: "Flash: spento", si: "Flash: acceso", confronto: "Flash: confronto" };
+/** Resta scritto in ripresa.json: dal PC si capisce perche' su quel telefono la luce non va. */
+const errLuce = (e) => { console.info("luce", e.message); st.luci = { ...st.luci, errore: `${e.name}: ${e.message}`.slice(0, 200) }; };
+function tastoFlash() { $("bFlash").hidden = !viva.flash || calibra() || !!carta; $("bFlash").textContent = tr(FLASH[st.flash || "no"]); $("bFlash").classList.toggle("acceso", !!st.flash && st.flash !== "no"); }
+$("bFlash").onclick = async () => {
+  if (viva.blocco) return; const L = Object.keys(FLASH); st.flash = L[(L.indexOf(st.flash || "no") + 1) % L.length]; tastoFlash();
+  viva.blocco = true;                                    // la luce si accende subito: si vede se funziona prima di fare le foto
+  try { if (viva.puo.torcia) { if (st.flash !== "no") await viva.torcia(true); if (st.flash !== "si") await viva.torcia(false); } }
+  catch (e) { errLuce(e); if (!viva.puo.flash) { st.flash = "no"; tastoFlash(); viva.msg = { title: tr("La luce non si accende"), text: e.message, cls: "errore", fino: performance.now() + 4000 }; await db.save(); return; } }
+  finally { viva.blocco = false; viva.prev = null; }
+  if (!viva.on) return;
+  viva.da = 0; viva.msg = { title: tr(FLASH[st.flash]), text: { no: tr("Foto con la luce che c'è."), si: tr("Da ora tutte le foto sono col flash."), confronto: tr("Due foto ogni volta, senza e col flash: resta fermo finché ha finito.") }[st.flash], cls: "fermo", fino: performance.now() + 2600 }; await db.save();
+};
+
 // ------------------------------------------------------------------ fotocamera dal vivo
 const viva = {
   stream: null, cap: null, on: false, prev: null, da: 0, blocco: false, msg: null,
@@ -210,16 +246,21 @@ const viva = {
     const v = $("video"), t = this.stream.getVideoTracks()[0]; v.srcObject = this.stream; await v.play();
     try { const c = t.getCapabilities ? t.getCapabilities() : {}; if (c.zoom) await t.applyConstraints({ advanced: [{ zoom: Math.max(1, c.zoom.min) }] }); } catch { /* senza zoom regolabile */ }
     const s = t.getSettings ? t.getSettings() : {}; st.camera = { ...st.camera, nome: t.label, larghezza: s.width, altezza: s.height, zoom: s.zoom, fuoco_m: s.focusDistance };
+    this.accesa = false; this.puo = { torcia: false, flash: false }; let modi = [];
     this.cap = null; if ("ImageCapture" in window) try { this.cap = new ImageCapture(t); } catch { /* si usa il fotogramma */ }
     this.max = null;
     if (this.cap && st.metodo !== "fotogramma") try {
-      const c = await Promise.race([this.cap.getPhotoCapabilities(), new Promise((_, no) => setTimeout(() => no(new Error("lenta")), 2000))]); if (c.imageWidth && c.imageWidth.max) this.max = [c.imageWidth.max, c.imageHeight.max];
+      const c = await Promise.race([this.cap.getPhotoCapabilities(), new Promise((_, no) => setTimeout(() => no(new Error("lenta")), 2000))]); if (c.imageWidth && c.imageWidth.max) this.max = [c.imageWidth.max, c.imageHeight.max]; modi = c.fillLightMode || []; this.puo.flash = modi.includes("flash");
       const f = this.max && this.max[0] / this.max[1];                 // cio' che si vede deve essere cio' che si fotografa: stesso formato, 4:3 su quasi tutti i telefoni
       if (f && Math.abs(f / (v.videoWidth / v.videoHeight) - 1) > 0.05) await t.applyConstraints({ width: { ideal: 1920 }, height: { ideal: Math.round(1920 / f) }, aspectRatio: { ideal: f } });
     } catch (e) { console.info("formato dell'anteprima", e.message); }
     t.onended = () => { if (this.on && carta) controllaStampa("foto"); else if (this.on) { errCamera(tr("La fotocamera si è chiusa. Riaprila: le foto già fatte ci sono ancora.")); show("prepara"); } };
     try { this.luce = await navigator.wakeLock.request("screen"); } catch { /* lo schermo puo' spegnersi */ }
-    this.on = true; this.prev = null; this.da = 0; this.blocco = false; this.msg = null; this.ciclo();
+    // La luce fissa e' la strada sicura: il flash vero il telefono lo dichiara, ma sul Galaxy S22 la foto non arrivava (28 dicembre 2026). A volte la dichiara in ritardo.
+    for (let i = 0; i < 3 && !this.puo.torcia; i++) { if (i) await new Promise((ok) => setTimeout(ok, 300)); try { this.puo.torcia = !!(t.getCapabilities && t.getCapabilities().torch); } catch { break; } }
+    this.flash = this.puo.torcia ? "torcia" : this.puo.flash ? "flash" : ""; st.luci = { ...st.luci, torcia: this.puo.torcia, modi: [...modi] };
+    if (st.flash === "si" && this.puo.torcia && !carta && !calibra()) await this.torcia(true).catch(errLuce);
+    tastoFlash(); this.on = true; this.prev = null; this.da = 0; this.blocco = false; this.msg = null; this.ciclo();
   },
   /** Se il browser ha aperto un obiettivo diverso dal principale, passa a quello. I nomi si leggono solo dopo il permesso. */
   async principale() {
@@ -285,24 +326,41 @@ const viva = {
     if (avviso) scrivi($("istr"), this.msg, this.msg.cls); else scrivi($("istr"), i, i.state === "fermo" ? "fermo" : "");
     if (q >= 1 && !avviso) await this.scatta();
   },
-  async prendi() {                                  // foto a piena risoluzione se il telefono la da', altrimenti il fotogramma
+  async torcia(on) {
+    if (this.accesa === on) return; const g = this.stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] });
+    await Promise.race([g, new Promise((_, no) => setTimeout(() => no(new Error("luce lenta")), 3000))]); this.accesa = on; if (on) await new Promise((ok) => setTimeout(ok, 900));      // il tempo di regolare l'esposizione
+  },
+  /** Con la luce accesa come una torcia; col flash vero solo se la torcia non c'e' o non si accende. this.flash dice quale ha usato. */
+  async prendi(flash = false) {
+    if (!flash) { await this.torcia(false); return this.foto(false); }
+    if (this.puo.torcia) try { await this.torcia(true); this.flash = "torcia"; } catch (e) { errLuce(e); if (!this.puo.flash) throw e; }
+    if (!this.accesa) { this.flash = "flash"; return this.foto(true); }
+    try { return await this.foto(null); } finally { if (st.flash !== "si") await this.torcia(false).catch(errLuce); }
+  },
+  async foto(flash) {                                  // foto a piena risoluzione se il telefono la da', altrimenti il fotogramma
     const v = $("video"), frame = () => inJpeg(v, v.videoWidth, v.videoHeight);
     if (!this.cap || st.metodo === "fotogramma") return [await frame(), "fotogramma"];
     try {
-      let o = {}; try { const c = await this.cap.getPhotoCapabilities(); if (c.imageWidth && c.imageWidth.max) o = { imageWidth: c.imageWidth.max, imageHeight: c.imageHeight.max }; } catch { /* misura predefinita */ }
-      const b = await Promise.race([this.cap.takePhoto(o).catch(() => this.cap.takePhoto()), new Promise((_, no) => setTimeout(() => no(new Error("lenta")), 8000))]);
+      let o = {}; try { const c = await this.cap.getPhotoCapabilities(); if (c.imageWidth && c.imageWidth.max) o = { imageWidth: c.imageWidth.max, imageHeight: c.imageHeight.max }; const m = flash ? "flash" : "off"; if (flash !== null && (c.fillLightMode || []).includes(m)) o.fillLightMode = m; } catch { /* misura predefinita */ }
+      const b = await Promise.race([this.cap.takePhoto(o).catch(() => (flash ? this.cap.takePhoto({ fillLightMode: "flash" }) : this.cap.takePhoto())), new Promise((_, no) => setTimeout(() => no(new Error("lenta")), 8000))]);
       const m = await createImageBitmap(b), grande = Math.max(m.width, m.height) >= v.videoWidth; m.close();
       if (grande || st.metodo === "foto") return [b, "foto"];
-    } catch (e) { console.warn("takePhoto", e); if (st.metodo === "foto") throw e; }
+    } catch (e) { console.warn("takePhoto", e); if (flash || st.metodo === "foto") throw e; }
     return [await frame(), "fotogramma"];
   },
   async scatta() {
     if (this.blocco) return; this.blocco = true; this.da = 0; $("lampo").classList.remove("on");
     try {
-      const verso = this.verso(), impo = this.impostazioni(), [b, metodo] = await this.prendi(); void $("lampo").offsetWidth; $("lampo").classList.add("on");
+      const verso = this.verso(), impo = this.impostazioni(), lampo = carta || calibra() || !this.flash ? "no" : st.flash || "no", fallita = (e) => { errLuce(e); buio = true; }; let buio = false, due = null;
+      const [b, metodo] = lampo === "si" ? await this.prendi(true).catch((e) => { fallita(e); return this.foto(null); }) : await this.prendi(false);
+      if (lampo === "confronto") { scrivi($("istr"), { title: tr("Resta fermo"), text: tr("Ora la stessa foto col flash.") }, "fermo"); due = await this.prendi(true).catch(fallita); }
+      const modoF = this.flash;
+      void $("lampo").offsetWidth; $("lampo").classList.add("on");
       scrivi($("istr"), { title: tr("Controllo la foto"), text: "" }, "fermo");
-      const r = carta ? await accettaCarta(b, metodo) : await accetta(b, verso, metodo, impo); if (!this.on) return;
+      const r = carta ? await accettaCarta(b, metodo) : await accetta(b, verso, metodo, impo, lampo === "si" && !buio ? modoF : ""); if (!this.on) return;
+      const col = lampo === "confronto" && r.ok ? !!due && await affianca(...due, modoF) : lampo === "si" && r.ok ? !buio && r.lampo !== false : true; if (!this.on) return;
       this.msg = { title: r.titolo, text: r.testo, cls: r.ok ? "fermo" : "errore", fino: performance.now() + (r.ok ? 500 : 2200) };
+      if (!col) this.msg = { title: tr("Il flash non è scattato"), text: tr("La foto senza flash è salva.") + (buio ? ` (${st.luci.errore})` : ""), cls: "errore", fino: performance.now() + (buio ? 4000 : 2200) };
       if (carta) return carta.length >= C.CARTA_FOTO ? fineCarta() : undefined;
       if (r.mosso) return chiediMosso(r.mosso);
       if (r.ok && oltre()) return;
@@ -368,9 +426,9 @@ $("bObiettivo").onclick = async () => {
 
 async function apriViva() {
   modo = "viva"; errCamera(""); $("bCamera").disabled = true; $("passo").hidden = true; show("camera"); $("camera").classList.toggle("calibra", calibra()); $("camera").classList.toggle("carta", !!carta);
-  try { await viva.start(); }
+  try { await viva.start(); if ($("camera").hidden) viva.stop(); }          // nel frattempo si puo' essere gia' passati oltre
   catch (e) {
-    viva.stop(); if (carta) { controllaStampa("foto"); $("eStampa").textContent = tr("La fotocamera non si apre da qui: usa l'app Fotocamera."); return; } show("prepara");
+    viva.stop(); if ($("camera").hidden) return; if (carta) { controllaStampa("foto"); $("eStampa").textContent = tr("La fotocamera non si apre da qui: usa l'app Fotocamera."); return; } show("prepara");
     errCamera(!isSecureContext ? tr("Questa pagina va aperta da un indirizzo https.") : e.name === "NotAllowedError" ? ponte ? tr("Il telefono non ha dato il permesso di usare la fotocamera. Consentilo nelle impostazioni del telefono, alla voce App, oppure usa l'app Fotocamera.") : tr("Il telefono non ha dato il permesso di usare la fotocamera. Consentilo nelle impostazioni del browser, oppure usa l'app Fotocamera.") : tr("La fotocamera non si apre da qui. Usa l'app Fotocamera: ti guido lo stesso."), true);
   } finally { $("bCamera").disabled = false; }
 }
@@ -506,12 +564,12 @@ const rigaStampa = () => { const s = st.stampa || {}, m = s.lungo ? tr("Il fogli
 async function pacchetto() {
   const foto = await db.all(), nome = (n) => `foto_${String(n).padStart(3, "0")}.jpg`, r3 = (v) => Math.round(v);
   const info = {
-    schema: 2, tipo: calibra() ? "calibrazione" : "rilievo", apparecchio: await apparecchio(), programma: `Ripresa guidata ${VERSIONE}${ponte ? ` (app Android ${ponte.android()})` : ""}`, barca: st.barca, modello_barca: st.modello || "", anno_barca: st.anno || "", email: st.email || "", fogli: st.fogli, fogli_da: st.auto ? "riconosciuti" : "indicati", fogli_confermati: !st.auto || !!st.confermati, creato: st.creato, telefono: st.telefono, browser: navigator.userAgent, lingua: Lingue.codice, formato: [st.w, st.h], completo: !mancanze().length, mancanze: mancanze().map((x) => Lingue.it(...x[0])), saltati: st.salti, spostati: (st.spostati || []).map((m) => ({ foglio: m.foglio, dopo: nome(m.dopo) })), extra: calibra() ? [] : sv.extra(), target: calibra() ? [] : sv.targets, target_soli: calibra() ? [] : sv.alone(), superfici: calibra() ? [] : superfici(Lingue.it).map(({ tipo, nome, pezzi }) => ({ tipo, nome, pezzi })), stampa: calibra() ? null : st.stampa || { esito: "non controllata" },
+    schema: 2, tipo: calibra() ? "calibrazione" : "rilievo", flash: { scelta: st.flash || "no", ...st.luci }, apparecchio: await apparecchio(), programma: `Ripresa guidata ${VERSIONE}${ponte ? ` (app Android ${ponte.android()})` : ""}`, barca: st.barca, modello_barca: st.modello || "", anno_barca: st.anno || "", email: st.email || "", fogli: st.fogli, fogli_da: st.auto ? "riconosciuti" : "indicati", fogli_confermati: !st.auto || !!st.confermati, creato: st.creato, telefono: st.telefono, browser: navigator.userAgent, lingua: Lingue.codice, formato: [st.w, st.h], completo: !mancanze().length, mancanze: mancanze().map((x) => Lingue.it(...x[0])), saltati: st.salti, spostati: (st.spostati || []).map((m) => ({ foglio: m.foglio, dopo: nome(m.dopo) })), extra: calibra() ? [] : sv.extra(), target: calibra() ? [] : sv.targets, target_soli: calibra() ? [] : sv.alone(), superfici: calibra() ? [] : superfici(Lingue.it).map(({ tipo, nome, pezzi }) => ({ tipo, nome, pezzi })), stampa: calibra() ? null : st.stampa || { esito: "non controllata" },
     misure: st.misure.filter((m) => m.mm).map(({ a, b, mm }) => ({ a, b, mm })),
-    foto: foto.map((f) => ({ file: nome(f.n), metodo: f.metodo, bordo: f.bordo, bordo_marker_px: f.nitidezza, exif_originale: f.exif, exif: f.x || {}, pixel: [f.w, f.h], byte: f.blob.size, nitidezza: C.sharpness(f.nitidezza, f.w), nitidezza_fogli_px: f.fogli_nitidezza || {}, mm_per_pixel: scala(f), scatto: f.scatto || null, qualita_jpeg: f.qualita || null, focale_misurata: f.focale || null, camera: f.camera || "", obiettivo_dubbio: f.dubbio || "", fogli: Object.keys(f.views).filter((l) => !C.isTarget(l)).sort(), target: Object.keys(f.views).filter(C.isTarget).sort(C.byName), camera_mm: Object.fromEntries(Object.entries(f.views).filter(([l]) => !C.isTarget(l)).map(([l, v]) => [l, v.cam.map(r3)])) })),
+    foto: foto.map((f) => ({ file: nome(f.n), metodo: f.metodo, bordo: f.bordo, bordo_marker_px: f.nitidezza, exif_originale: f.exif, marker_letti: letti(f.views), flash_chiesto: f.lampo || "", flash_scattato: scattato(f.lampo, f.exif, f.x), con_flash: f.flash ? { file: `con_flash/${nome(f.n)}`, modo: f.flash.modo, scattato: f.flash.scattato, metodo: f.flash.metodo, pixel: [f.flash.w, f.flash.h], byte: f.flash.blob.size, exif_originale: f.flash.exif, exif: f.flash.x, bordo_marker_px: f.flash.nitidezza, nitidezza_fogli_px: f.flash.fogli_nitidezza, marker_letti: letti(f.flash.views) } : null, exif: f.x || {}, pixel: [f.w, f.h], byte: f.blob.size, nitidezza: C.sharpness(f.nitidezza, f.w), nitidezza_fogli_px: f.fogli_nitidezza || {}, mm_per_pixel: scala(f), scatto: f.scatto || null, qualita_jpeg: f.qualita || null, focale_misurata: f.focale || null, camera: f.camera || "", obiettivo_dubbio: f.dubbio || "", fogli: Object.keys(f.views).filter((l) => !C.isTarget(l)).sort(), target: Object.keys(f.views).filter(C.isTarget).sort(C.byName), camera_mm: Object.fromEntries(Object.entries(f.views).filter(([l]) => !C.isTarget(l)).map(([l, v]) => [l, v.cam.map(r3)])) })),
   };
   const mis = info.misure.map((m) => `${m.a}-${m.b}=${String(m.mm).replace(".", ",")}`).join("\r\n");
-  const files = [...foto.map((f) => ({ name: nome(f.n), blob: f.blob })), ...(st.stampa && st.stampa.metodo === "foto" ? (await carteDi(st)).reverse().map((f) => ({ name: `carta_${-f.n}.jpg`, blob: f.blob })) : []), { name: "ripresa.json", blob: new Blob([JSON.stringify(info, null, 1)]) }, { name: "distanze.txt", blob: new Blob([mis + "\r\n"]) }];
+  const files = [...foto.map((f) => ({ name: nome(f.n), blob: f.blob })), ...foto.filter((f) => f.flash).map((f) => ({ name: `con_flash/${nome(f.n)}`, blob: f.flash.blob })), ...(st.stampa && st.stampa.metodo === "foto" ? (await carteDi(st)).reverse().map((f) => ({ name: `carta_${-f.n}.jpg`, blob: f.blob })) : []), { name: "ripresa.json", blob: new Blob([JSON.stringify(info, null, 1)]) }, { name: "distanze.txt", blob: new Blob([mis + "\r\n"]) }];
   const z = await C.zip(files, (q) => { $("eFine").textContent = tr("Preparo il file: {0}%", Math.round(100 * q)); });
   const base = (calibra() ? `calibrazione ${st.telefono && !/^iP/.test(st.telefono) ? st.telefono : st.dichiarato || "telefono"}` : st.barca || "barca").normalize("NFD").replace(/[^\w -]/g, "").trim().replace(/\s+/g, "_") || "barca";
   return new File([z], `${base}_${st.creato.slice(0, 10)}.zip`, { type: "application/zip" });
@@ -610,8 +668,10 @@ async function mostraFoto(da) {
   $("lFoto").replaceChildren(...elenco.map((f, i) => {
     const b = document.createElement("button"), m = document.createElement("img"), t = document.createElement("b"), s = document.createElement("span"), g = C.sharpness(f.nitidezza, f.w);
     m.src = indirizzo(f.mini || f.blob); m.alt = ""; t.textContent = tr("Foto {0}", f.n); s.textContent = `${tr("Nitidezza {0}", tr(g))}${Object.keys(f.views).some((l) => l !== "#") ? `, ${Object.keys(f.views).sort(C.byName).map(C.label).join("\u00a0")}` : ""}`; if (g === "al limite" || g === "scarsa" || f.dubbio) s.className = "attento";
-    b.type = "button"; b.append(m, t, s); b.onclick = () => scheda(i); return b;
+    if (f.flash) t.textContent += ` + ${tr("flash")}`; b.type = "button"; b.append(m, t, s); b.onclick = () => scheda(i); return b;
   }));
+  const P = coppie(elenco), c = C.confrontaFlash(P); $("confronto").hidden = !c; if (!c) return; tabellaFlash($("cFlash"), c);
+  $("pFlash").textContent = `${P.length < 5 ? tr("{0} coppie di foto: per giudicare ne servono almeno 5.", P.length) : tr("{0} coppie di foto.", P.length)} ${{ con: tr("Col flash i fogli si leggono meglio."), senza: tr("Senza flash i fogli si leggono meglio."), pari: tr("Quasi nessuna differenza.") }[c.esito]}`;
 }
 function righe(f) {
   const x = f.x || {}, s = f.scatto || {}, g = C.sharpness(f.nitidezza, f.w), R = []; let titolo = "";
@@ -626,14 +686,14 @@ function righe(f) {
   di(tr("Nitidezza"), `${tr(g)}: ${tr("bordi di {0} pixel, limite {1}", num(f.nitidezza, 1), num(C.sharpLimit(f.w), 1))}`);
   const e = x.exposure || (s.exposureTime ? s.exposureTime / 10000 : 0); di(tr("Tempo di posa"), e ? `${tempo(e)}${e > 1 / 50 ? `. ${tr("Lungo: con più luce viene più nitida.")}` : ""}` : ""); di("ISO", x.iso || s.iso ? `${x.iso || s.iso}${(x.iso || s.iso) > 800 ? `. ${tr("Alto: c'è poca luce.")}` : ""}` : "");
   di(tr("Correzione dell'esposizione"), x.correzione ? `${x.correzione > 0 ? "+" : ""}${num(x.correzione, 1)} EV` : ""); di(tr("Distanza di fuoco"), x.distanza ? `${num(x.distanza, 2)} m` : s.focusDistance ? `${num(s.focusDistance, 2)} m` : ""); di(tr("Fuoco"), { continuous: tr("automatico continuo"), "single-shot": tr("automatico singolo"), manual: tr("manuale"), none: tr("fisso") }[s.focusMode]);
-  if (x.flash) di("Flash", tr("sì")); di(tr("Ora"), f.data.replace(/^(\d+):(\d+):/, "$1-$2-"));
+  const fl = scattato(f.lampo, f.exif, x); if (fl || f.lampo) di("Flash", fl === false ? tr("chiesto, ma non è scattato") : f.lampo === "torcia" ? tr("luce accesa") : tr("sì")); di(tr("Ora"), f.data.replace(/^(\d+):(\d+):/, "$1-$2-"));
   capo(tr("File"));
   di(tr("Risoluzione"), `${misura(f.w, f.h)} (${num(f.w * f.h / 1e6, 1)} MP)`); di(tr("Formato"), f.qualita ? tr("JPEG, qualità {0} su 100", f.qualita) : "JPEG"); di(tr("Peso"), `${num(f.blob.size / 1e6, 1)} MB`);
   di(tr("Telefono"), x.model || st.telefono || st.dichiarato); di(tr("Programma del telefono"), f.exif ? x.software : ""); di(tr("Scattata con"), { foto: tr("scatto dalla pagina"), fotogramma: tr("fotogramma del video"), "app fotocamera": tr("app Fotocamera") }[f.metodo]);
   return R;
 }
 function scheda(i) {
-  const f = elenco[i]; libera(); show("scheda"); $("tScheda").textContent = tr("Foto {0}", f.n); $("iScheda").src = indirizzo(f.blob);
+  const f = elenco[i]; libera(); show("scheda"); $("tScheda").textContent = tr("Foto {0}", f.n); $("iScheda").src = indirizzo(f.blob); const gf = f.flash; $("sFlash").hidden = $("nSenza").hidden = !gf; if (gf) { $("iFlash").src = indirizzo(gf.blob); $("nCon").textContent = gf.scattato === false ? tr("Seconda foto: il flash non è scattato") : tr("Col flash"); tabellaFlash($("cCoppia"), { senza: datiFlash(f), con: datiFlash(gf) }); } else $("iFlash").removeAttribute("src");
   const R = righe(f); $("lScheda").replaceChildren(...R.flatMap(([a, b]) => { if (b == null) { const c = document.createElement("dt"); c.className = "gruppo"; c.textContent = a; return [c]; } const t = document.createElement("dt"), d = document.createElement("dd"); t.textContent = a; d.textContent = b; return [t, d]; }));
   $("nScheda").hidden = !!(f.exif && f.x && (f.x.exposure || f.x.iso));
   const mm = scala(f), L = Object.keys(mm).sort(C.byName); $("fScheda").hidden = $("tFogli2").hidden = !L.length;

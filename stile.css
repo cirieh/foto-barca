@@ -57,15 +57,15 @@ input,select{font:inherit;width:100%;min-height:56px;padding:10px 14px;border:2p
 
 /* lingua e dettagli delle foto */
 #lingua{width:auto;align-self:flex-end;min-height:48px;padding:6px 12px;font-size:16px;margin:0 0 12px}
-#dati{position:absolute;left:calc(28px + env(safe-area-inset-left) + min(19vw,150px));bottom:calc(14px + env(safe-area-inset-bottom));max-width:calc(100vw - min(19vw,150px) - 170px);min-height:48px;padding:7px 14px;border:0;border-radius:12px;background:#0b1f24d9;color:#fff;font-size:14px;font-weight:600;line-height:1.35;text-align:left;white-space:pre-line;justify-items:start}
+#dati{position:absolute;left:calc(28px + env(safe-area-inset-left) + min(19vw,150px));bottom:calc(14px + env(safe-area-inset-bottom));max-width:calc(100vw - min(19vw,150px) - 330px);min-height:48px;padding:7px 14px;border:0;border-radius:12px;background:#0b1f24d9;color:#fff;font-size:14px;font-weight:600;line-height:1.35;text-align:left;white-space:pre-line;justify-items:start}
 #nTelefono{white-space:pre-line}#nTelefono:empty{display:none}
 .galleria{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px}
 .galleria button{display:grid;justify-items:start;align-content:start;min-height:0;padding:0 0 6px;border:0;border-radius:10px;color:var(--ink);text-align:left;font-weight:400}
 .galleria img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:var(--chiaro);margin-bottom:6px}
 .galleria b{display:block;font-size:18px}.galleria span{display:block;font-size:15px;color:var(--tenue)}.galleria .attento{color:var(--segnale);font-weight:700}
-#iScheda{display:block;width:100%;border-radius:12px;background:var(--chiaro);margin-bottom:12px}
+#iScheda,#iFlash{display:block;width:100%;border-radius:12px;background:var(--chiaro);margin-bottom:12px}
 #lScheda{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);margin:0 0 12px;font-size:17px}#lScheda dt,#lScheda dd{margin:0;padding:9px 0;border-top:1px solid var(--riga);overflow-wrap:anywhere}#lScheda dt{color:var(--tenue);padding-right:10px}#lScheda dd{font-weight:600}
-#fScheda{width:100%;border-collapse:collapse;font-size:15px;margin-bottom:8px}#fScheda th,#fScheda td{text-align:left;padding:9px 4px 9px 0;border-top:1px solid var(--riga)}#fScheda th{color:var(--tenue);font-weight:600}
+#fScheda,#confronto table,#sFlash table{width:100%;border-collapse:collapse;font-size:15px;margin-bottom:8px}#fScheda th,#fScheda td,#confronto :is(th,td),#sFlash :is(th,td){text-align:left;padding:9px 4px 9px 0;border-top:1px solid var(--riga)}#fScheda th,#confronto th,#sFlash th{color:var(--tenue);font-weight:600}
 .coppia{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 
 /* calibrazione: la sagoma occupa tutta l'inquadratura, quindi il messaggio va dalla parte libera e il resto sparisce */
@@ -115,3 +115,8 @@ input,select{font:inherit;width:100%;min-height:56px;padding:10px 14px;border:2p
 .conta div{display:grid;grid-template-columns:52px 34px 52px;align-items:center;text-align:center}.conta output{font-size:24px;font-weight:800}
 .conta button{min-height:52px;padding:0;font-size:28px;line-height:1}
 .lettere button.altrove{border-style:dashed;opacity:.6}
+
+/* flash */
+#bFlash{position:absolute;right:calc(132px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-height:48px;padding:8px 14px;border:0;border-radius:12px;background:#fff;color:var(--ink);font-size:15px}
+#bFlash.acceso{background:#ffd84a}#bFlash[hidden]{display:none}
+#confronto{margin-bottom:20px}#nSenza,#nCon{margin:8px 0 4px;font-weight:700}
