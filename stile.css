@@ -100,9 +100,18 @@ input,select{font:inherit;width:100%;min-height:56px;padding:10px 14px;border:2p
 
 /* dati della barca, obiettivo, controllo della stampa con la foto */
 #lBarca{display:grid;gap:14px}#lBarca[hidden]{display:none}#lBarca .nota{display:block;font-weight:400;margin-top:4px}
-#obiettivo{border-top:1px solid var(--riga);margin:6px 0 14px;padding-top:12px}#obiettivo h2,#tFogli2{font-size:19px;margin:0 0 6px}#obiettivo p{margin:0}#obiettivo .testo{padding-left:0;text-align:left}
+#stampaPrepara,#obiettivo{border-top:1px solid var(--riga);margin:6px 0 14px;padding-top:12px}#stampaPrepara h2,#controllo h2,#obiettivo h2,#tFogli2{font-size:19px;margin:0 0 6px}#stampaPrepara p,#obiettivo p{margin:0}#stampaPrepara .testo,#obiettivo .testo{padding-left:0;text-align:left}
 #lObiettivo{display:grid;gap:8px;margin-top:12px}#lObiettivo[hidden]{display:none}#lObiettivo button{display:grid;gap:2px;justify-items:start;text-align:left;font-weight:700;padding:10px 14px}#lObiettivo button span{font-size:15px;font-weight:400}
 #lObiettivo [aria-checked=true]{background:var(--mare,#005c69);color:#fff;border-color:var(--mare,#005c69)}#lObiettivo button:disabled{opacity:1;color:var(--tenue);border-style:dashed;background:none}
 #lScheda .gruppo{grid-column:1/-1;font-size:19px;font-weight:800;color:var(--ink);padding-top:18px}
 #camera.carta .pianta,#camera.carta #dati,#camera.carta .salta,#camera.carta .urtato,#camera.carta .barra{display:none}
 #nativa.carta .pianta,#nativa.carta .salta,#nativa.carta .urtato,#nativa.carta .dopo,#nativa.carta #bFotoNativa{display:none}
+#stampaPrepara[hidden],#controllo[hidden]{display:none}#controllo{border-top:1px solid var(--riga);border-bottom:1px solid var(--riga);margin:14px 0;padding:14px 0}#controllo p{margin:0 0 12px}
+
+/* superfici da rivestire */
+.conta{list-style:none;margin:4px 0 20px;padding:0}
+.conta li{display:grid;grid-template-columns:72px 1fr auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--riga)}.conta li:first-child{border-top:0}
+.conta svg{display:block;width:72px;height:48px}.conta b{font-size:19px;line-height:1.2;overflow-wrap:anywhere}
+.conta div{display:grid;grid-template-columns:52px 34px 52px;align-items:center;text-align:center}.conta output{font-size:24px;font-weight:800}
+.conta button{min-height:52px;padding:0;font-size:28px;line-height:1}
+.lettere button.altrove{border-style:dashed;opacity:.6}

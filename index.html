@@ -26,6 +26,7 @@
   <h1 id="saluto">Fotografa la barca</h1>
   <p id="pInizio">Il telefono ti dice dove metterti e scatta da solo quando sei fermo. Alla fine controlla che non manchi niente.</p>
   <p class="nota">Le foto restano salvate sul telefono anche se chiudi tutto. Escono solo quando le mandi tu.</p>
+  <div id="controllo"><h2>Fogli stampati</h2><p id="nControllo"></p><button id="bControllo">Controlla la stampa</button></div>
   <div id="lavori" hidden><h2>I tuoi lavori</h2><ul id="lLavori"></ul><p class="nota" id="nLavori"></p></div>
   <div class="fondo"><button class="si" id="bInizia">Comincia</button><button id="bScopo" hidden>Calibra questo telefono</button></div>
   <div class="versione"><p id="nAggiorna" role="status" hidden></p><button class="testo" id="bAggiorna" hidden>Controlla aggiornamenti</button><p class="nota" id="nVersione"></p></div>
@@ -46,7 +47,6 @@
 </section>
 
 <section class="schermo" id="stampa" hidden>
-  <ol class="passi"><li class="fatto"></li><li></li><li></li><li></li></ol>
   <h1 id="tStampa"></h1>
   <div id="dStampa"></div>
   <p id="pStampa"></p>
@@ -55,6 +55,35 @@
   <label id="lTacca" hidden>Millimetri<input id="iTacca" inputmode="decimal" autocomplete="off" maxlength="6"></label>
   <p class="nota" id="nStampa"></p>
   <div class="fondo"><p class="nota" id="eStampa" role="alert"></p><button class="si" id="bStampaSi"></button><button id="bStampaNo"></button><button class="testo" id="bStampaSenza"></button></div>
+</section>
+
+<section class="schermo" id="superfici" hidden>
+  <ol class="passi"><li class="fatto"></li><li></li><li></li><li></li></ol>
+  <h1>Che cosa va rivestito?</h1>
+  <p>Conta le superfici su cui si cammina o ci si siede. I fianchi verticali di gradini e panche non si contano.</p>
+  <ul class="conta" id="lSuperfici"></ul>
+  <h2>Che cosa attaccare</h2>
+  <ul class="voci">
+    <li><b>Almeno un foglio su ogni superficie</b>Ogni foglio con una lettera diversa.</li>
+    <li><b>Se il foglio non ci sta: tre target piccoli</b>Non in fila, lontani tra loro.</li>
+  </ul>
+  <div class="fondo"><p class="nota" id="nSuperfici" role="status"></p><button class="si" id="bSuperfici">Avanti</button></div>
+</section>
+
+<section class="schermo" id="assegna" hidden>
+  <p class="nota" id="nAssegna"></p>
+  <h1 id="tAssegna"></h1>
+  <p id="pAssegna">Tocca i fogli e i target che stanno qui sopra.</p>
+  <div class="lettere" id="lAssegna" role="group" aria-labelledby="tAssegna"></div>
+  <label>Come la chiami?<input id="iAssegna" autocomplete="off" maxlength="30"></label>
+  <div class="fondo"><p class="nota" id="eAssegna" role="alert"></p><button class="si" id="bAssegna">Avanti</button><button id="bNiente">Qui non c'è niente</button><button class="testo" id="bElencoSup">Cambia l'elenco delle superfici</button></div>
+</section>
+
+<section class="schermo" id="scoperte" hidden>
+  <h1 id="tScoperte"></h1>
+  <ul class="voci" id="lScoperte"></ul>
+  <p id="pScoperte"></p>
+  <div class="fondo"><button class="si" id="bScoperte"></button><button id="bScoperteNo">Vai avanti lo stesso</button></div>
 </section>
 
 <section class="schermo" id="prepara" hidden>
@@ -71,6 +100,7 @@
     <li><b>L'obiettivo del telefono è pulito</b>Basta un panno. Non usare lo zoom.</li>
     <li data-per="barca"><b>La coperta è libera</b>Togli cime, cuscini e borse.</li>
   </ul>
+  <div id="stampaPrepara" data-per="barca"><h2>Fogli stampati</h2><p id="nStampaPrepara"></p><button class="testo" id="bStampaPrepara">Controlla la stampa</button></div>
   <div id="obiettivo"><h2>Obiettivo</h2><p id="nObiettivo"></p><div id="lObiettivo" role="radiogroup" aria-label="Obiettivo" hidden></div><button class="testo" id="bObiettivo">Vedi gli obiettivi del telefono</button></div>
   <p class="avviso" data-per="barca">Guarda dove metti i piedi: fermati, poi guarda lo schermo.</p>
   <div class="fondo"><p class="nota" id="eCamera" role="alert" hidden></p><button class="si" id="bCamera">Apri la fotocamera</button><button class="testo" id="bNativa">La fotocamera non si apre?</button><button class="testo" id="bGuida" data-per="calibra" hidden>Rivedi la guida</button><button class="testo dopo">Continua più tardi</button></div>

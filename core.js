@@ -227,8 +227,9 @@ const same = (p, q) => { const a = norm(p), b = norm(q); return deg(Math.acos(Ma
 
 // ------------------------------------------------------------------ rilievo
 class Survey {
-  /** auto: i fogli non sono stati indicati, si aggiungono man mano che si vedono. ancora: il cliente dice che ne manca qualcuno. tolti: da ignorare. */
-  constructor(sheets, { auto = false, ancora = false, tolti = [], target = [] } = {}) { this.targets = [...target].sort(byName); this.sheets = [...sheets].sort(); this.shots = []; this.skips = {}; this.since = {}; this.auto = auto; this.ancora = ancora; this.tolti = [...tolti]; this._visti = {}; this._foto = {}; }
+  /** auto: i fogli non sono stati indicati, si aggiungono man mano che si vedono. ancora: il cliente dice che ne manca qualcuno. tolti: da ignorare.
+   *  attesi: quante superfici ha dichiarato, cioe' il minimo di cose da trovare (0 = non si sa). */
+  constructor(sheets, { auto = false, ancora = false, tolti = [], target = [], attesi = 0 } = {}) { this.attesi = attesi || 0; this.targets = [...target].sort(byName); this.sheets = [...sheets].sort(); this.shots = []; this.skips = {}; this.since = {}; this.auto = auto; this.ancora = ancora; this.tolti = [...tolti]; this._visti = {}; this._foto = {}; }
   setSheets(L) { this.sheets = [...L].sort(); this._map = this._live = this._goal = this._dir = null; }
   /** Fogli nuovi in questa inquadratura: almeno 3 marker su 6, e dal vivo per 3 volte, cosi' una lettura sbagliata non aggiunge fogli. */
   discover(views, vivo = false) {
@@ -279,6 +280,16 @@ class Survey {
     const out = []; for (const f of free) { const g = out.filter((q) => q.some((o) => Math.abs(o.p[2] - f.p[2]) <= LEVEL)); for (const q of g) out.splice(out.indexOf(q), 1); out.push([...g.flat(), f]); }
     return out.map((g) => g.map((f) => f.t).sort(byName));
   }
+  /** Ne manca ancora qualcuno: lo dice il cliente, oppure sono meno delle superfici da rilevare. */
+  mancano() { return this.ancora || this.sheets.length + this.targets.length < this.attesi; }
+  /** Differenza d'altezza tra due fogli o target, vista dal piano dei fogli: {alto, mm}, oppure null. Approssimata, qualche centimetro. */
+  dislivello(a, b) {
+    const W = this.map(), P = [a, b].map((l) => (isTarget(l) ? this.spot(l) : W[l] && W[l].t)); if (!P[0] || !P[1]) return null;
+    const v = P[1].map((x, i) => x - P[0][i]), h = [a, b].filter((l) => !isTarget(l)).map((l) => Math.abs(dot(v, W[l].R.map((r) => r[2]))));
+    return h.length ? { alto: Math.min(...h), mm: norm(v) } : null;
+  }
+  /** Coppia di pezzi che non puo' stare sulla stessa superficie: di solito il cliente ha toccato la lettera sbagliata. */
+  discordi(L) { for (const [i, a] of L.entries()) for (const b of L.slice(i + 1)) { const d = this.dislivello(a, b); if (d && d.alto > Math.max(100, 0.12 * d.mm)) return [a, b]; } return null; }
   alone() { return this.levels().filter((g) => g.length === 1).map((g) => g[0]); }
 
   /** Direzioni diverse gia' riprese per un foglio. */
@@ -322,11 +333,11 @@ class Survey {
   }
   /** Niente piu' da chiedere: tutto ripreso, o saltato perche' irraggiungibile. */
   done() { return !this.goal({}); }
-  complete() { const c = this.counts(); return !this.lonely() && !this.few().length && !this.ancora && this.sheets.every((l) => c[l] >= NEED) && !this.weakLinks().length; }
+  complete() { const c = this.counts(); return !this.lonely() && !this.few().length && !this.mancano() && this.sheets.every((l) => c[l] >= NEED) && !this.weakLinks().length; }
   /** Con l'elenco automatico servono almeno due cose che si vedano insieme: fogli o target. */
   lonely() { return this.auto && this.sheets.length + this.targets.length < 2; }
   /** "Qui non posso andare": prima si prova dall'altra parte, poi si rinuncia a quella richiesta. */
-  skip(g) { if (g.kind === "nuovi") { this.ancora = false; return; } const k = g.kind === "foglio" ? g.sheet : g.kind === "target" ? g.target : g.key; this.skips[k] = (this.skips[k] || 0) + (g.kind === "foglio" ? 1 : 2); }
+  skip(g) { if (g.kind === "nuovi") { this.ancora = false; this.attesi = 0; return; } const k = g.kind === "foglio" ? g.sheet : g.kind === "target" ? g.target : g.key; this.skips[k] = (this.skips[k] || 0) + (g.kind === "foglio" ? 1 : 2); }
   skipped(k) { return (this.skips[k] || 0) >= 2; }
   /** Il minimo per un rilievo calcolabile. */
   enough() { const c = this.counts(); return this.sheets.every((l) => c[l] >= MIN) && !this.few().length && !this.weakLinks().length; }
@@ -370,7 +381,7 @@ class Survey {
   /** Obiettivo da raggiungere: preferisce cio' che e' gia' inquadrato, per far camminare meno. */
   goal(views) {
     // la richiesta resta la stessa finche' non si scatta o si salta: se cambia a ogni passo confonde
-    const k = this.shots.length + JSON.stringify([this.skips, this.since, this.sheets, this.targets, this.ancora]); if (this._goal && this._goal.k === k && this._goal.g) return this._goal.g;
+    const k = this.shots.length + JSON.stringify([this.skips, this.since, this.sheets, this.targets, this.ancora, this.attesi]); if (this._goal && this._goal.k === k && this._goal.g) return this._goal.g;
     const g = this._pick(views); this._goal = { k, g: this.seen(views).length || !g ? g : null }; return g;
   }
   _pick(views) {
@@ -387,7 +398,7 @@ class Survey {
     }
     if (miss.length) return { kind: "foglio", sheet: miss[0], have: c[miss[0]] };
     const T = few.filter((t) => !this.skipped(t)).sort((x, y) => now.has(y) - now.has(x) || c[y] - c[x]);         // prima quelli inquadrati, poi quelli gia' cominciati
-    return T.length ? { kind: "target", target: T[0], have: c[T[0]] } : this.ancora ? { kind: "nuovi" } : null;
+    return T.length ? { kind: "target", target: T[0], have: c[T[0]] } : this.mancano() ? { kind: "nuovi" } : null;
   }
   _near(w) {                                                       // coppia piu' vicina tra due zone, sulla pianta
     const W = this.map(); const at = (l) => (isTarget(l) ? +l.slice(2) : LETTERS.indexOf(l)); let best = [w.a[0], w.b[0]], d = Infinity;
@@ -401,7 +412,7 @@ class Survey {
   instruction(views) {
     if (this.done()) return { state: "finito", title: this.sheets.length ? tr("Fogli completi") : tr("Target completi"), text: "" };
     const near = this.known(views), ok = this.good(views), T = this.goodT(views), all = this.seen(views), g = this.goal(views), tg = g && g.kind === "target" && g.target, nt = tg && label(tg);
-    if (!all.length && g && g.kind === "nuovi") return this.ancora ? { state: "cerca", title: tr("Cerca quelli che mancano"), text: tr("Cammina piano: li riconosco da solo."), goal: g } : { state: "cerca", title: tr("Inquadra fogli e target"), text: tr("Li riconosco da solo: inquadrane almeno due insieme."), goal: g };
+    if (!all.length && g && g.kind === "nuovi") return this.ancora || !this.lonely() ? { state: "cerca", title: tr("Cerca quelli che mancano"), text: tr("Cammina piano: li riconosco da solo."), goal: g } : { state: "cerca", title: tr("Inquadra fogli e target"), text: tr("Li riconosco da solo: inquadrane almeno due insieme."), goal: g };
     if (tg && !all.length) return { state: "cerca", title: tr("Cerca il target {0}", nt), text: tr("Inquadralo insieme a un foglio o ad altri target."), goal: g };
     if (!all.length) return { state: "cerca", title: g && g.kind === "foglio" ? tr("Cerca il foglio {0}", g.sheet) : tr("Inquadra i fogli"), text: tr("Punta il telefono verso la coperta."), goal: g };
     if (!ok.length && !T.length) {

@@ -1,15 +1,21 @@
 /* Ripresa guidata: schermate, fotocamera, archivio sul telefono, invio. La logica e' in core.js. */
 "use strict";
 {
-const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.13", tr = Lingue.tr;
+const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.15.0", tr = Lingue.tr;
 const ponte = window.Ponte || null;                // presente solo nell'app Android (android/): permessi, schermo, salvataggio e invio
-const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati"];
+const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati", "superfici", "assegna", "scoperte"];
 const BORDI = [["prua", "Vai a prua (davanti)"], ["dritta", "Vai sul lato destro"], ["poppa", "Vai a poppa (dietro)"], ["sinistra", "Vai sul lato sinistro"]];
 const PER_BORDO = 2, LATO_VIVO = 1280, LATO_FOTO = 1600, FERMO_MS = 450;
 const OBIETTIVO = {
   grandangolo: ["Obiettivo sbagliato", "È il grandangolo: porta lo zoom su 1x."], zoom: ["Zoom inserito", "Porta lo zoom su 1x e rifai la foto."],
   diverso: ["Obiettivo diverso dalle altre foto", "Usa sempre lo stesso, con lo zoom su 1x."], telefono: ["Foto di un altro telefono", "Tutte le foto vanno fatte con lo stesso telefono."],
 };
+/** Superfici da rivestire: [nome nell'elenco, nome di ognuna]. L'ordine e' quello delle domande finali. */
+const SUPERFICI = {
+  pavimento: ["Coperta o pavimento", "Pavimento"], gradino: ["Gradini", "Gradino"], panca: ["Panche e sedute", "Panca"],
+  rialzo: ["Prua o altre zone rialzate", "Zona rialzata"], plancetta: ["Plancette", "Plancetta"], altro: ["Altre superfici", "Altra superficie"],
+};
+const MAX_SUPERFICI = 30;
 let lente = null, carta = null;                // lente: focale misurata dai fogli finora; carta: controllo della stampa in corso
 let rif = [], rifiuti = 0;                     // marker delle ultime foto buone, per riconoscere un cambio di obiettivo
 let st = null, sv = null, modo = "viva";      // st: stato salvato, sv: Survey ricostruito dalle foto
@@ -34,20 +40,20 @@ const db = {
   async do(store, mode, fn) { const d = await this.open(); return new Promise((ok, no) => { const t = d.transaction(store, mode, { durability: mode === "readwrite" ? "strict" : "default" }), r = fn(t.objectStore(store)); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error); }); },
   put: (o) => db.do("scatti", "readwrite", (s) => s.put(Object.assign(o, { s: st.id }))),
   all: (id = st.id) => db.do("scatti", "readonly", (s) => s.getAll(IDBKeyRange.bound([id, 1], [id, []]))),
-  carte: (id = st.id) => db.do("scatti", "readonly", (s) => s.getAll(IDBKeyRange.bound([id, -9], [id, 0]))),         // foto del controllo della stampa: numeri negativi, fuori dal rilievo
+  carte: (id = 0) => db.do("scatti", "readonly", (s) => s.getAll(IDBKeyRange.bound([id, -9], [id, 0]))),         // foto del controllo della stampa: numeri negativi, sotto il lavoro 0 perche' valgono per tutte le barche
   prima: (id) => db.do("scatti", "readonly", (s) => s.openCursor(IDBKeyRange.bound([id, 1], [id, []]))).then((c) => c && c.value),
   lavori: () => db.do("lavori", "readonly", (s) => s.getAll()),
   save: () => { st.modificato = new Date().toISOString(); return db.do("lavori", "readwrite", (s) => s.put(st)); },
   async togli(id) { await db.do("scatti", "readwrite", (s) => s.delete(IDBKeyRange.bound([id], [id, []]))); await db.do("lavori", "readwrite", (s) => s.delete(id)); },
 };
-const nuovo = () => ({ id: Date.now(), barca: "", modello: "", anno: "", email: "", lente: "", fogli: [], auto: true, confermati: false, ancora: false, tolti: [], target: [], bordo: 0, bordoFoto: 0, tappa: "fogli", w: 0, h: 0, verso: null, misure: [], stampa: null, senzaMetro: false, salti: {}, n: 0, metodo: "", spostati: [], fermi: [], viste: 12, telefono: "", creato: new Date().toISOString() });
+const nuovo = () => ({ id: Date.now(), barca: "", modello: "", anno: "", email: "", lente: "", superfici: null, assegnate: false, attesi: 0, fogli: [], auto: true, confermati: false, ancora: false, tolti: [], target: [], bordo: 0, bordoFoto: 0, tappa: "fogli", w: 0, h: 0, verso: null, misure: [], stampa: null, senzaMetro: false, salti: {}, n: 0, metodo: "", spostati: [], fermi: [], viste: 12, telefono: "", creato: new Date().toISOString() });
 
 /** Rilievo di una barca oppure calibrazione del telefono: stesso percorso, richieste diverse. */
 const calibra = () => st.scopo === "calibra", crea = () => (calibra() ? new C.Calib() : new C.Survey(st.fogli, st)), vedi = (m, w, h) => (calibra() ? C.boardIn(m, w, h) : C.sheetsIn(m, w, h));
 function show(id) {
   document.querySelectorAll(".avanti").forEach((b) => { b.textContent = carta ? tr("Torna indietro") : tr("Ho finito"); });
   for (const s of SCHERMI) $(s).hidden = s !== id;
-  if (id !== "camera") viva.stop(); if (id === "prepara") { carta = null; obiettivo(); }
+  if (id !== "camera") viva.stop(); if (id === "prepara") { carta = null; obiettivo(); rigaPrepara(); }
   if (ponte) ponte.fotocamera(id === "camera");
   scrollTo(0, 0);
 }
@@ -122,12 +128,13 @@ async function accetta(blob, verso, metodo, scatto = null) {
     ultima = rec; return { ok: true, titolo: tr("Presa"), testo: "", views, mosso: mosso && !(st.fermi || []).includes(mosso.sheet) ? mosso : null };
   } finally { bmp.close(); }
 }
-const misuraLente = () => { const r = rif.length ? C.focal(rif) : null; lente = r && r.sigma < 0.3 ? { mm: C.eq(r.f), tipo: C.lensType(r) } : null; };
-const dopoFogli = () => (calibra() ? "misure" : st.auto && !st.confermati ? "conferma" : st.bordo >= BORDI.length ? "misure" : "bordo");
+/** Solo un foglio visto di sbieco dice la focale: finche' le ultime foto sono tutte dall'alto resta valida la misura di prima. */
+const misuraLente = (daCapo) => { const r = rif.length ? C.focal(rif) : null; if (daCapo) lente = null; if (r && r.sigma < 0.3) lente = { mm: C.eq(r.f), tipo: C.lensType(r) }; };
+const dopoFogli = () => (calibra() ? "misure" : st.auto && !st.confermati ? "conferma" : daAssegnare() ? "superfici" : st.bordo >= BORDI.length ? "misure" : "bordo");
 /** Aggiunge all'elenco i fogli che si vedono per la prima volta. Le sessioni nate prima della 0.9 tengono l'elenco scelto a mano. */
-function scopri(views, vivo) { if (calibra() || st.auto == null) return; const n = [...sv.discover(views, vivo), ...sv.discoverTargets(views, vivo)]; if (!n.length) return; st.fogli = [...sv.sheets]; st.target = [...sv.targets]; st.ancora = false; if (vivo) { if (navigator.vibrate) navigator.vibrate(25); db.save(); } }
+function scopri(views, vivo) { if (calibra() || st.auto == null) return; const n = [...sv.discover(views, vivo), ...sv.discoverTargets(views, vivo)]; if (!n.length) return; st.fogli = [...sv.sheets]; st.target = [...sv.targets]; st.ancora = false; st.assegnate = false; if (vivo) { if (navigator.vibrate) navigator.vibrate(25); db.save(); } }
 /** Finita una parte: apre la schermata che segue. Falso se si continua a fotografare. */
-const oltre = () => { if (st.tappa === "conferma") conferma(); else if (st.tappa === "misure") fineFoto(); else return false; return true; };
+const oltre = () => { if (st.tappa === "conferma") conferma(); else if (st.tappa === "superfici") assegna(); else if (st.tappa === "misure") fineFoto(); else return false; return true; };
 /** Un foglio si e' mosso: da quella foto in poi vale come uno nuovo, e servono altre foto solo per lui. */
 let ultima = null, sospetto = null, pronto = null;
 const casella = (l, on) => `<button type="button" data-l="${l}"${C.isTarget(l) ? ` class="num" aria-label="${tr("Target {0}", C.label(l))}"` : ""} aria-pressed="${!!on}">${C.label(l)}</button>`;
@@ -155,7 +162,7 @@ function istruzione(views) {
 }
 function salta() {
   if (st.tappa === "bordo") { prossimoBordo(); st.saltiBordo = (st.saltiBordo || 0) + 1; }
-  else { const g = sv.goal(ultime); if (g) { sv.skip(g); st.salti = sv.skips; st.ancora = !!sv.ancora; } if (sv.done()) st.tappa = dopoFogli(); }
+  else { const g = sv.goal(ultime); if (g) { sv.skip(g); st.salti = sv.skips; st.ancora = !!sv.ancora; st.attesi = sv.attesi; } if (sv.done()) st.tappa = dopoFogli(); }
   return db.save();
 }
 let ultime = {};
@@ -404,8 +411,8 @@ async function accettaCarta(blob, metodo) {
     if (m.errore === "chiaro") return no(tr("Non distinguo i bordi del foglio"), tr("Il piano sotto è troppo chiaro. Prova su un tavolo scuro o sul pavimento."));
     if (m.errore === "storto") return no(tr("Il foglio non è piatto"), tr("Stendilo bene. Se si arriccia, metti una moneta su ogni angolo."));
     if (m.errore) return no(tr("Fai entrare tutto il foglio"), tr("Lascia un po' di spazio attorno."));
-    if (!carta.length) await db.do("scatti", "readwrite", (s) => s.delete(IDBKeyRange.bound([st.id, -9], [st.id, 0])));
-    await db.put({ n: -carta.length - 1, blob }); carta.push({ ...m, cam: views[i.l].cam, x35: C.readExif(new Uint8Array(await blob.arrayBuffer())).f35 || null }); if (navigator.vibrate) navigator.vibrate(60);
+    if (!carta.length) await db.do("scatti", "readwrite", (s) => s.delete(IDBKeyRange.bound([0, -9], [0, 0])));
+    const n = -carta.length - 1; await db.do("scatti", "readwrite", (s) => s.put({ s: 0, n, blob })); carta.push({ ...m, cam: views[i.l].cam, x35: C.readExif(new Uint8Array(await blob.arrayBuffer())).f35 || null }); if (navigator.vibrate) navigator.vibrate(60);
     return { ok: true, titolo: tr("Presa"), testo: "" };
   } finally { bmp.close(); }
 }
@@ -413,7 +420,7 @@ async function accettaCarta(blob, metodo) {
 async function fineCarta() {
   const L = carta.map(({ cam, ...m }) => ({ ...m, distanza_mm: Math.round(cam[2]) })), s = C.stampaDaFoto(L); carta = null;
   if (s.errore) { controllaStampa("foto"); $("eStampa").textContent = tr("Le tre foto non vanno d'accordo: di solito il foglio non è piatto. Stendilo meglio e rifalle."); return; }
-  pronta = s; if (s.esito === "diversa") return controllaStampa("storta"); st.stampa = s; await db.save(); controllaStampa("fatta");
+  pronta = s; if (s.esito === "diversa") return controllaStampa("storta"); await segna(s); controllaStampa("fatta");
 }
 const scattare = () => (modo === "nativa" ? apriNativa() : apriViva());
 
@@ -429,13 +436,18 @@ function mancanze() {                             // [[testo, valori...], [testo
   if (t1.length) out.push([["Target ripresi poco: {0}", t1.map(C.label).join(", ")], ["Si possono usare, ma con meno precisione."]]);
   if (una) out.push([["Target visti in una foto sola: {0}", una], ["Se ci sono davvero, fanne un'altra da un altro lato."]]);
   for (const w of sv.weakLinks()) if (!w.a.concat(w.b).some((l) => zero.includes(l)) && ![w.a, w.b].some((z) => z.length === 1 && t0.includes(z[0]))) { const [a, b] = sv._near(w); out.push([["{0} e {1} quasi mai insieme", C.label(a), C.label(b)], ["Servono almeno {0} foto che li mostrino tutti e due.", C.MIN]]); }
+  if (st.assegnate && superfici().length > 1) {
+    const no = superfici().filter((s) => !s.pezzi.length).map((s) => s.nome), uno = superfici().filter((s) => s.pezzi.length === 1 && C.isTarget(s.pezzi[0])).map((s) => s.nome);
+    if (no.length) out.push([["Superfici senza fogli né target: {0}", no.join(", ")], ["Lì non si può misurare niente."]]);
+    if (uno.length) out.push([["Superfici con un target solo: {0}", uno.join(", ")], ["L'altezza non si può controllare: attaccane altri due."]]);
+  }
   if (st.bordo < BORDI.length) out.push([["Bordo della barca"], ["Non è stato ripreso tutto il giro."]]);
   return out;
 }
 const mancaQui = () => mancanze().map((r) => r.map((x) => tr(...x)));
 /** Telefono e obiettivo ricavati da tutte le foto. */
 async function apparecchio() {
-  const f = await db.all(), m = f.filter((q) => q.marker && !q.dubbio).map((q) => q.marker), passo = Math.max(1, Math.ceil(m.length / 12)), r = m.length ? C.focal(m.filter((_, i) => i % passo === 0)) : null, x = st.exif || {};
+  const f = await db.all(), buone = f.filter((q) => q.marker && !q.dubbio), viste = buone.filter((q) => q.focale), m = (viste.length ? viste : buone).map((q) => q.marker), passo = Math.max(1, Math.ceil(m.length / 12)), r = m.length ? C.focal(m.filter((_, i) => i % passo === 0)) : null, x = st.exif || {};
   return {
     modello: x.model || st.telefono || st.dichiarato || "", origine: x.model ? "dati della foto" : st.telefono && !/^iP/.test(st.telefono) ? (ponte ? "app" : "browser") : st.dichiarato ? "scritto dal cliente" : "", marca: x.make || (ponte ? ponte.marca() : ""), dichiarato: st.dichiarato || "",
     obiettivo: C.lensType(r), focale_eq_mm: r ? Math.round(C.eq(r.f) * 10) / 10 : null, incertezza_percento: r && isFinite(r.sigma) ? Math.round(1000 * r.sigma) / 10 : null, exif: x, camera: st.camera || null, fotocamere: fotocamere(), foto_dubbie: f.filter((q) => q.dubbio).map((q) => q.n),
@@ -457,9 +469,9 @@ $("lTrovati").onclick = (e) => {
   st.tolti = sv.tolti = c ? [...sv.tolti, l] : sv.tolti.filter((x) => x !== l); st.fogli = [...sv.sheets]; st.target = [...sv.targets]; elencoTrovati(); $("lTrovati").querySelector(`[data-l="${l}"]`).focus();
 };
 $("bMano2").onclick = () => { $("lTrovati").dataset.mano = "1"; elencoTrovati(); };
-$("bTutti").onclick = async () => { st.confermati = true; st.ancora = sv.ancora = false; if (st.tappa === "conferma" || !daFine) st.tappa = sv.done() ? dopoFogli() : "foto"; await db.save(); if (daFine) fineFoto(); else if (!oltre()) scattare(); };
+$("bTutti").onclick = async () => { st.confermati = true; st.ancora = sv.ancora = false; st.attesi = sv.attesi = 0; if (st.tappa === "conferma" || !daFine) st.tappa = sv.done() ? dopoFogli() : "foto"; await db.save(); if (daFine) fineFoto(); else if (!oltre()) scattare(); };
 $("bAltri").onclick = async () => { st.ancora = sv.ancora = true; st.tappa = "foto"; await db.save(); scattare(); };
-async function fineFoto() { if (!calibra() && st.auto && !st.confermati && sv.sheets.length + sv.targets.length) return conferma(true); const m = mancaQui(); if (m.length) { voci($("lManca"), m); show("manca"); } else await misure(); }
+async function fineFoto() { if (!calibra() && st.auto && !st.confermati && sv.sheets.length + sv.targets.length) return conferma(true); if (daAssegnare()) return assegna(true); const m = mancaQui(); if (m.length) { voci($("lManca"), m); show("manca"); } else await misure(); }
 /** Il metro serve solo se nessuno ha controllato la stampa: e' quella che decide la scala. In barca due misure lunghe spesso non si possono prendere. */
 const scalaSicura = () => !!st.stampa && /^(ok|corretta)$/.test(st.stampa.esito) && st.stampa.metodo !== "tessera";      // la tessera vede solo gli errori grossi
 async function misure(forza = false) {
@@ -484,20 +496,22 @@ async function fine() {
   st.tappa = "fine"; await db.save(); const m = mancaQui(), mis = st.misure.filter((x) => x.mm);
   const ap = await apparecchio(), ob = { principale: tr("Obiettivo principale"), grandangolo: tr("Grandangolo: le foto non vanno bene"), zoom: tr("Zoom inserito: le foto non vanno bene"), incerto: tr("Obiettivo non riconosciuto") }[ap.obiettivo];
   $("tFine").textContent = m.length ? tr("Foto fatte, con qualcosa che manca") : tr("Foto complete");
-  const mv = (st.spostati || []).map((m) => m.foglio); voci($("lFine"), [...(calibra() || !st.modello ? [] : [[[st.barca, st.modello, st.anno].filter(Boolean).join(", "), st.email]]), ...(mv.length ? [[tr("Spostati: {0}", [...new Set(mv)].map(C.label).join(", ")), tr("Ne terremo conto noi: non rimetterli a posto.")]] : []), [calibra() ? tr("{0} foto del foglio di calibrazione", sv.shots.length) : tr("{0} foto, {1}", sv.shots.length, quanti()), ""], ...(calibra() ? [[tr("Da ora usa sempre questo stesso modo di scattare"), st.metodo === "app fotocamera" ? tr("App Fotocamera, telefono in orizzontale, zoom 1x.") : ponte ? tr("Questa app, telefono in orizzontale, zoom 1x.") : tr("Questa pagina, telefono in orizzontale, zoom 1x.")]] : [...rigaStampa(), ...(mis.length ? [[mis.length === 1 ? tr("1 misura col metro") : tr("{0} misure col metro", mis.length), ""]] : scalaSicura() ? [] : [[tr("Nessuna misura col metro"), tr("Appena puoi, misura e mandacela.")]])]), [ap.modello || tr("Telefono non riconosciuto"), ap.focale_eq_mm ? tr("{0}, circa {1} mm", ob, Math.round(ap.focale_eq_mm)) : ob], ...m]);
+  const mv = (st.spostati || []).map((m) => m.foglio); voci($("lFine"), [...(calibra() || !st.modello ? [] : [[[st.barca, st.modello, st.anno].filter(Boolean).join(", "), st.email]]), ...(mv.length ? [[tr("Spostati: {0}", [...new Set(mv)].map(C.label).join(", ")), tr("Ne terremo conto noi: non rimetterli a posto.")]] : []), [calibra() ? tr("{0} foto del foglio di calibrazione", sv.shots.length) : tr("{0} foto, {1}", sv.shots.length, quanti()), ""], ...(calibra() || superfici().length < 2 ? [] : [[tr("{0} superfici", superfici().length), superfici().map((s) => `${s.nome}: ${s.pezzi.map(C.label).join(", ") || "-"}`).join("; ")]]), ...(calibra() ? [[tr("Da ora usa sempre questo stesso modo di scattare"), st.metodo === "app fotocamera" ? tr("App Fotocamera, telefono in orizzontale, zoom 1x.") : ponte ? tr("Questa app, telefono in orizzontale, zoom 1x.") : tr("Questa pagina, telefono in orizzontale, zoom 1x.")]] : [...rigaStampa(), ...(mis.length ? [[mis.length === 1 ? tr("1 misura col metro") : tr("{0} misure col metro", mis.length), ""]] : scalaSicura() ? [] : [[tr("Nessuna misura col metro"), tr("Appena puoi, misura e mandacela.")]])]), [ap.modello || tr("Telefono non riconosciuto"), ap.focale_eq_mm ? tr("{0}, circa {1} mm", ob, Math.round(ap.focale_eq_mm)) : ob], ...m]);
   $("aFine").hidden = calibra(); $("bMetro").hidden = calibra() || !!mis.length || !sv.pairs().length; $("eFine").textContent = ""; show("fine");
 }
+/** Foto del controllo che vale per questo lavoro: nella 0.13 stavano nel lavoro, e un controllo rifatto dopo riguarda altri fogli. */
+const carteDi = async (s) => { const L = await db.carte(s.id); return L.length || (controllo() || {}).quando !== s.stampa.quando ? L : db.carte(); };
 /** Riga del riepilogo sulla stampa; niente per la calibrazione, dove la scala non conta. */
 const rigaStampa = () => { const s = st.stampa || {}, m = s.lungo ? tr("Il foglio misura {0} × {1} mm: ne terremo conto noi.", num(s.lungo, 1), num(s.corto, 1)) : s.mm ? tr("La barra da 100 mm ne misura {0}: ne terremo conto noi.", num(s.mm, 1)) : ""; return calibra() ? [] : [s.esito === "ok" ? [tr("Stampa dei fogli controllata"), ""] : s.esito === "corretta" ? [tr("Stampa dei fogli controllata"), m] : s.esito === "diversa" ? [tr("Stampa non al 100%"), m] : [tr("Stampa dei fogli non controllata"), tr("Appena puoi, fai le tre foto a un foglio su un piano scuro.")]]; };
 async function pacchetto() {
   const foto = await db.all(), nome = (n) => `foto_${String(n).padStart(3, "0")}.jpg`, r3 = (v) => Math.round(v);
   const info = {
-    schema: 2, tipo: calibra() ? "calibrazione" : "rilievo", apparecchio: await apparecchio(), programma: `Ripresa guidata ${VERSIONE}${ponte ? ` (app Android ${ponte.android()})` : ""}`, barca: st.barca, modello_barca: st.modello || "", anno_barca: st.anno || "", email: st.email || "", fogli: st.fogli, fogli_da: st.auto ? "riconosciuti" : "indicati", fogli_confermati: !st.auto || !!st.confermati, creato: st.creato, telefono: st.telefono, browser: navigator.userAgent, lingua: Lingue.codice, formato: [st.w, st.h], completo: !mancanze().length, mancanze: mancanze().map((x) => Lingue.it(...x[0])), saltati: st.salti, spostati: (st.spostati || []).map((m) => ({ foglio: m.foglio, dopo: nome(m.dopo) })), extra: calibra() ? [] : sv.extra(), target: calibra() ? [] : sv.targets, target_soli: calibra() ? [] : sv.alone(), stampa: calibra() ? null : st.stampa || { esito: "non controllata" },
+    schema: 2, tipo: calibra() ? "calibrazione" : "rilievo", apparecchio: await apparecchio(), programma: `Ripresa guidata ${VERSIONE}${ponte ? ` (app Android ${ponte.android()})` : ""}`, barca: st.barca, modello_barca: st.modello || "", anno_barca: st.anno || "", email: st.email || "", fogli: st.fogli, fogli_da: st.auto ? "riconosciuti" : "indicati", fogli_confermati: !st.auto || !!st.confermati, creato: st.creato, telefono: st.telefono, browser: navigator.userAgent, lingua: Lingue.codice, formato: [st.w, st.h], completo: !mancanze().length, mancanze: mancanze().map((x) => Lingue.it(...x[0])), saltati: st.salti, spostati: (st.spostati || []).map((m) => ({ foglio: m.foglio, dopo: nome(m.dopo) })), extra: calibra() ? [] : sv.extra(), target: calibra() ? [] : sv.targets, target_soli: calibra() ? [] : sv.alone(), superfici: calibra() ? [] : superfici(Lingue.it).map(({ tipo, nome, pezzi }) => ({ tipo, nome, pezzi })), stampa: calibra() ? null : st.stampa || { esito: "non controllata" },
     misure: st.misure.filter((m) => m.mm).map(({ a, b, mm }) => ({ a, b, mm })),
     foto: foto.map((f) => ({ file: nome(f.n), metodo: f.metodo, bordo: f.bordo, bordo_marker_px: f.nitidezza, exif_originale: f.exif, exif: f.x || {}, pixel: [f.w, f.h], byte: f.blob.size, nitidezza: C.sharpness(f.nitidezza, f.w), nitidezza_fogli_px: f.fogli_nitidezza || {}, mm_per_pixel: scala(f), scatto: f.scatto || null, qualita_jpeg: f.qualita || null, focale_misurata: f.focale || null, camera: f.camera || "", obiettivo_dubbio: f.dubbio || "", fogli: Object.keys(f.views).filter((l) => !C.isTarget(l)).sort(), target: Object.keys(f.views).filter(C.isTarget).sort(C.byName), camera_mm: Object.fromEntries(Object.entries(f.views).filter(([l]) => !C.isTarget(l)).map(([l, v]) => [l, v.cam.map(r3)])) })),
   };
   const mis = info.misure.map((m) => `${m.a}-${m.b}=${String(m.mm).replace(".", ",")}`).join("\r\n");
-  const files = [...foto.map((f) => ({ name: nome(f.n), blob: f.blob })), ...(st.stampa && st.stampa.metodo === "foto" ? (await db.carte()).reverse().map((f) => ({ name: `carta_${-f.n}.jpg`, blob: f.blob })) : []), { name: "ripresa.json", blob: new Blob([JSON.stringify(info, null, 1)]) }, { name: "distanze.txt", blob: new Blob([mis + "\r\n"]) }];
+  const files = [...foto.map((f) => ({ name: nome(f.n), blob: f.blob })), ...(st.stampa && st.stampa.metodo === "foto" ? (await carteDi(st)).reverse().map((f) => ({ name: `carta_${-f.n}.jpg`, blob: f.blob })) : []), { name: "ripresa.json", blob: new Blob([JSON.stringify(info, null, 1)]) }, { name: "distanze.txt", blob: new Blob([mis + "\r\n"]) }];
   const z = await C.zip(files, (q) => { $("eFine").textContent = tr("Preparo il file: {0}%", Math.round(100 * q)); });
   const base = (calibra() ? `calibrazione ${st.telefono && !/^iP/.test(st.telefono) ? st.telefono : st.dichiarato || "telefono"}` : st.barca || "barca").normalize("NFD").replace(/[^\w -]/g, "").trim().replace(/\s+/g, "_") || "barca";
   return new File([z], `${base}_${st.creato.slice(0, 10)}.zip`, { type: "application/zip" });
@@ -516,11 +530,13 @@ window.esito = (cosa, ok, testo) => { testo = testo && tr(testo);               
   if (cosa === "salva") $("eFine").textContent = ok ? tr("Salvato: {0} ({1} MB). Mandalo come documento, non come foto.", pronto.name, Math.round(pronto.size / 1e6)) : testo || tr("Non salvato.");
   else if (testo) { if (!$("nativa").hidden) scrivi($("nativa").querySelector(".istr"), { title: tr("Foto non fatta"), text: testo }, "errore"); else { errCamera(testo, true); if (!$("inizio").hidden) $("pInizio").textContent = testo; } }
 };
-const uscita = () => (carta ? controllaStampa("foto") : preparati());
+const uscita = () => (carta ? controllaStampa("foto") : show("prepara"));
 /** Tasto Indietro di Android: vero se la pagina ha gestito da sola il ritorno. */
 window.indietro = () => {
   const s = SCHERMI.find((x) => !$(x).hidden);
-  if (s === "scheda") mostraFoto(); else if (s === "foto") daFoto(); else if (s === "camera" && !$("passo").hidden) $("bPasso").click(); else if (s === "guida") { if (pagina) guida(pagina - 1); else show("prepara"); } else if (s === "camera" || s === "nativa") uscita(); else if (s === "prepara") { if (calibra() && $("lTel").hidden) casa(); else { modulo(); show("fogli"); } } else if (s === "stampa") { if (fase === "foto" || fase === "fatta") { modulo(); show("fogli"); } else controllaStampa(fase === "assi" ? "foto" : fase === "tacca" ? "tessera" : fase === "storta" && pronta.metodo === "tessera" ? "tacca" : fase === "storta" ? (pronta.metodo === "foto" ? "foto" : metro) : "assi"); } else if (s === "fogli" || s === "misure" || s === "fine" || s === "manca") casa(); else if (s === "trovati") show("prepara"); else if (s === "mosso") $("bFermo").click(); else return false;
+  if (s === "scheda") mostraFoto(); else if (s === "foto") daFoto(); else if (s === "camera" && !$("passo").hidden) $("bPasso").click(); else if (s === "guida") { if (pagina) guida(pagina - 1); else show("prepara"); } else if (s === "camera" || s === "nativa") uscita(); else if (s === "prepara") { if (calibra() && $("lTel").hidden) casa(); else if (!calibra() && st.superfici) elencoSuperfici(); else { modulo(); show("fogli"); } }
+  else if (s === "superfici") { if (dopoElenco) assegna(daAssegna); else { modulo(); show("fogli"); } } else if (s === "assegna") { if (iSup) chiediSup(iSup - 1); else show("prepara"); } else if (s === "scoperte") chiediSup(st.superfici.length - 1);
+  else if (s === "stampa") { if (fase === "foto" || fase === "fatta") lasciaStampa(); else controllaStampa(fase === "assi" ? "foto" : fase === "tacca" ? "tessera" : fase === "storta" && pronta.metodo === "tessera" ? "tacca" : fase === "storta" ? (pronta.metodo === "foto" ? "foto" : metro) : "assi"); } else if (s === "fogli" || s === "misure" || s === "fine" || s === "manca") casa(); else if (s === "trovati") show("prepara"); else if (s === "mosso") $("bFermo").click(); else return false;
   return true;
 };
 const conFile = (fn) => async () => { $("bManda").disabled = $("bSalva").disabled = true; try { pronto = pronto || await pacchetto(); await fn(pronto); st.mandato = new Date().toISOString(); await db.save(); } catch (e) { if (e.name !== "AbortError") { console.error(e); $("eFine").textContent = piena(e) ? tr("Non riesco a preparare il file: memoria del telefono piena.") : tr("Non riesco a preparare il file: riprova, o usa Salva sul telefono."); } } finally { $("bManda").disabled = $("bSalva").disabled = false; } };
@@ -637,19 +653,17 @@ function piuNuova(testo, codice) {
   return v && Number.isInteger(v.codice) && v.codice > codice && /^[\w][\w.-]*\.apk$/.test(v.file) && /^[0-9a-f]{64}$/i.test(v.sha256) && Number.isInteger(v.byte) && v.byte > 0 ? v : null;
 }
 window.aggiornamento = (stato, testo) => {              // risposte del telefono
-  $("bAggiorna").disabled = stato === "scarico";
+  $("bAggiorna").disabled = false;
   if (stato === "elenco") {
     nuova = piuNuova(testo, ponte.codice()); $("bAggiorna").className = nuova ? "" : "testo"; $("bAggiorna").textContent = nuova ? tr("Aggiorna adesso") : tr("Controlla aggiornamenti");
     const n = nuova && nuova.novita && (nuova.novita[Lingue.codice] || nuova.novita.en || nuova.novita.it);
     avviso(nuova ? `${tr("C'è una versione nuova: {0}.", String(nuova.versione).slice(0, 12))}${n ? ` ${String(n).slice(0, 200)}` : ""}` : chiesto ? tr("Hai già l'ultima versione.") : "");
   } else if (stato === "niente rete") avviso(chiesto ? tr("Non riesco a controllare: serve la connessione a Internet.") : "");
-  else if (stato === "scarico") avviso(tr("Scarico l'aggiornamento: {0}%", testo));
-  else if (stato === "conferma") avviso(tr("Conferma l'installazione nella finestra di Android. La prima volta ti chiede di consentire le installazioni da questa app. Le foto già fatte restano."));
-  else avviso({ diverso: tr("Il file scaricato non è quello giusto: non lo installo."), "non si apre": tr("Su questo telefono non riesco ad aprire l'installazione.") }[stato] || tr("Aggiornamento non riuscito: riprova più tardi."));
+  else avviso(stato === "browser" ? tr("Il browser scarica la versione nuova: quando ha finito, apri il file e conferma. Le foto già fatte restano.") : tr("Aggiornamento non riuscito: riprova più tardi."));
 };
 $("bAggiorna").onclick = () => {
   chiesto = true; $("bAggiorna").disabled = true;
-  if (nuova) { avviso(tr("Scarico l'aggiornamento: {0}%", 0)); ponte.aggiorna(nuova.file, nuova.sha256, nuova.byte); } else { avviso(tr("Cerco aggiornamenti…")); ponte.cercaAggiornamento(); }
+  if (nuova) ponte.apriAggiornamento(nuova.file); else { avviso(tr("Cerco aggiornamenti…")); ponte.cercaAggiornamento(); }
 };
 $("nVersione").textContent = tr("Versione {0}", ponte && ponte.versione ? ponte.versione() : VERSIONE);
 if (ponte && ponte.cercaAggiornamento) { $("bAggiorna").hidden = false; ponte.cercaAggiornamento(); }      // all'apertura, in silenzio se non c'e' rete
@@ -673,11 +687,11 @@ function carica(s, foto = []) {                           // riporta tutto a que
   for (const f of foto) { if (!calibra() && f.marker) f.views = vedi(f.marker.markers, f.marker.w, f.marker.h);          // le foto fatte prima della 0.10 non avevano i target
     sv.add(f.views, { n: f.n, px: f.px }); if (calibra() && st.viste === 12) sv.shots.at(-1).i = f.i; if (f.marker && !f.dubbio) rif = [...rif, f.marker].slice(-6); }
   for (const m of st.spostati || []) sv.moved(m.foglio, sv.shots.findIndex((q) => q.n === m.dopo));
-  misuraLente(); adatta();
+  misuraLente(true); { const g = foto.filter((f) => f.focale && f.marker && !f.dubbio); if (!lente && g.length) { const r = C.focal(g.slice(-6).map((f) => f.marker)); if (r && r.sigma < 0.3) lente = { mm: C.eq(r.f), tipo: C.lensType(r) }; } } adatta();
 }
 async function inizia(scopo) {
-  let prima = {}; if (!scopo && ricordo("ristampa")) try { prima = JSON.parse(ricordo("ristampa")); localStorage.removeItem("ristampa"); } catch { /* niente */ }
-  carica({ ...nuovo(), ...(scopo ? { scopo } : { ...prima, ...daLink() }) }); if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  try { localStorage.removeItem("ristampa"); } catch { /* lo scriveva la 0.13 */ }
+  carica({ ...nuovo(), ...(scopo ? { scopo } : { stampa: controllo(), ...daLink() }) }); if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if (ponte) st.telefono = ponte.modello();
   else try { const h = await navigator.userAgentData.getHighEntropyValues(["model"]); st.telefono = h.model; } catch { /* iPhone e altri */ }
   st.telefono = st.telefono || (/iPhone|iPad/.exec(navigator.userAgent) || [""])[0]; modulo();
@@ -704,7 +718,7 @@ function modulo() {
 }
 async function riprendi(s) {
   carica(s, await db.all(s.id)); modulo();
-  if (st.tappa === "fine") fine(); else if (st.tappa === "misure") misure(); else if (st.tappa === "conferma") conferma(); else prepara();
+  if (st.tappa === "fine") fine(); else if (st.tappa === "misure") misure(); else if (st.tappa === "conferma") conferma(); else if (st.tappa === "superfici") assegna(); else show("prepara");
 }
 /** Prima schermata, con i lavori salvati dal piu' recente. */
 async function casa() {
@@ -722,7 +736,7 @@ async function casa() {
   $("nLavori").textContent = [e && e.usage > 1e6 ? tr("Occupano circa {0} MB.", Math.round(e.usage / 1e6)) : "", L.length && !ponte && /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? tr("Su iPhone, Safari può cancellarle se non apri questa pagina per 7 giorni: mandale prima.") : ""].filter(Boolean).join(" ");
   $("saluto").textContent = calibra() ? tr("Calibra il telefono") : st.barca ? tr("Fotografa {0}", st.barca) : tr("Fotografa la barca");
   $("pInizio").textContent = calibra() ? tr("Una volta sola per telefono. Serve il foglio con la scacchiera, stampato e incollato su un supporto piatto e rigido. Si fanno 12 foto.") : tr("Il telefono ti dice dove metterti e scatta da solo quando sei fermo. Alla fine controlla che non manchi niente.");
-  $("bInizia").textContent = !L.length || calibra() ? tr("Comincia") : tr("Nuova barca"); $("bScopo").hidden = !ponte || calibra(); show("inizio");
+  $("bInizia").textContent = !L.length || calibra() ? tr("Comincia") : tr("Nuova barca"); $("bScopo").hidden = !ponte || calibra(); $("controllo").hidden = calibra() || !!st.stampa; $("nControllo").textContent = esitoControllo(controllo()); $("bControllo").textContent = controllo() ? tr("Ho stampato altri fogli: controlla") : tr("Controlla la stampa"); show("inizio");
 }
 async function cancella(s) {
   if (!confirm(tr("Cancellare «{0}» da questo telefono? Foto che si perdono: {1}. Fallo solo dopo la nostra conferma.", nome(s), s.n))) return;
@@ -733,14 +747,97 @@ $("bFogli").onclick = async () => {
   if (calibra() && !$("lTel").hidden && !$("telefono").value.trim()) { $("nFogli").textContent = tr("Scrivi il modello: la calibrazione vale solo per questo telefono."); $("telefono").focus(); return; }
   if (!calibra() && !st.auto && st.fogli.length < 2) { $("nFogli").textContent = tr("Servono almeno due fogli."); return; }
   if (!calibra() && !datiBarca()) return;
-  st.barca = $("barca").value.trim(); st.dichiarato = $("telefono").value.trim(); const old = sv; sv = crea(); if (old && !!old.calib === calibra()) { sv.shots = old.shots; sv.skips = old.skips; sv.since = old.since; } if (st.tappa === "fogli") st.tappa = "foto"; await db.save(); if (calibra() && !st.n && !st.guida) { st.guida = true; guida(); } else prepara();
+  st.barca = $("barca").value.trim(); st.dichiarato = $("telefono").value.trim(); const old = sv; sv = crea(); if (old && !!old.calib === calibra()) { sv.shots = old.shots; sv.skips = old.skips; sv.since = old.since; } if (st.tappa === "fogli") st.tappa = "foto"; await db.save(); if (calibra() && !st.n && !st.guida) { st.guida = true; guida(); } else if (!calibra() && (st.superfici || !st.n)) elencoSuperfici(); else show("prepara");
 };
-// ------------------------------------------------------------------ controllo della stampa, prima di tutto il resto
+// ------------------------------------------------------------------ superfici a piu' altezze
+/** Il rilievo trova da solo le altezze, ma solo dove c'e' un foglio o un target: una panca dimenticata non la puo' sapere.
+ *  Percio' il cliente dice prima che cosa va rivestito, e dopo le foto che cosa c'e' su ogni superficie. */
+const presenti = () => [...sv.sheets, ...sv.targets], quante = (t) => (st.superfici || []).filter((s) => s.tipo === t).length;
+const nomeSup = (s, t = tr) => { const L = st.superfici.filter((x) => x.tipo === s.tipo); return t(SUPERFICI[s.tipo][1]) + (L.length > 1 ? ` ${L.indexOf(s) + 1}` : ""); };
+/** Superfici con nome e pezzi ancora presenti. Con una sola, tutto sta li'. */
+const superfici = (t = tr) => (st.superfici || []).map((s, i, L) => ({ tipo: s.tipo, nome: s.nome || nomeSup(s, t), pezzi: L.length === 1 ? presenti() : s.pezzi.filter((l) => presenti().includes(l)) }));
+const daAssegnare = () => !calibra() && !!st.superfici && st.superfici.length > 1 && !st.assegnate;
+let dopoElenco = false, daAssegna = false, iSup = 0, avvisato = "";
+function disegnoSup(t) {
+  const su = (d) => `<path d="${d}" stroke="#d93a0b" stroke-width="8" stroke-linecap="round" fill="none"/>`, base = (d) => `<path d="${d}" fill="#e3f0f1" stroke="#0b1f24" stroke-width="3" stroke-linejoin="round"/>`;
+  return `<svg viewBox="0 0 108 72" aria-hidden="true">${{
+    pavimento: base("M8 40H100V60H8Z") + su("M12 40H96"), gradino: base("M8 64V52H36V36H64V20H100V64Z") + su("M12 52H32M40 36H60M68 20H96"), panca: base("M8 64V60H48V32H96V8H102V64Z") + su("M52 32H92"),
+    rialzo: base("M8 60V52H44V26Q86 22 102 40L88 60Z") + su("M48 26Q78 22 94 33"), plancetta: base("M36 12H100V60H44Z") + base("M6 48H40V58H6Z") + su("M10 47H34"), altro: base("M22 14H86V60H22Z") + `<path d="M54 26V48M43 37H65" stroke="#d93a0b" stroke-width="8" stroke-linecap="round"/>`,
+  }[t]}</svg>`;
+}
+function elencoSuperfici(dopo = false) {
+  dopoElenco = dopo; if (!st.superfici) st.superfici = [{ tipo: "pavimento", nome: "", pezzi: [] }];
+  $("lSuperfici").innerHTML = Object.keys(SUPERFICI).map((t) => `<li data-t="${t}">${disegnoSup(t)}<b>${tr(SUPERFICI[t][0])}</b><div><button type="button" data-d="-1" aria-label="${tr("Togli: {0}", tr(SUPERFICI[t][0]))}">−</button><output></output><button type="button" data-d="1" aria-label="${tr("Aggiungi: {0}", tr(SUPERFICI[t][0]))}">+</button></div></li>`).join("");
+  contaSuperfici(); show("superfici");
+}
+function contaSuperfici() {
+  const n = st.superfici.length;
+  for (const li of $("lSuperfici").children) { const q = quante(li.dataset.t); li.querySelector("output").textContent = q; li.querySelector("[data-d='-1']").disabled = !q; li.querySelector("[data-d='1']").disabled = n >= MAX_SUPERFICI; }
+  $("nSuperfici").textContent = !n ? tr("Indica almeno una superficie.") : n === 1 ? tr("Una superficie sola.") : n > C.LETTERS.length ? tr("{0} superfici: i fogli sono {1}, sulle altre metti tre target.", n, C.LETTERS.length) : tr("{0} superfici: servono almeno {0} fogli.", n); $("bSuperfici").disabled = !n;
+}
+$("lSuperfici").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return; const t = b.closest("li").dataset.t, L = st.superfici;
+  if (b.dataset.d === "1") L.push({ tipo: t, nome: "", pezzi: [] }); else L.splice(L.map((s) => s.tipo).lastIndexOf(t), 1);
+  const o = Object.keys(SUPERFICI); L.sort((a, z) => o.indexOf(a.tipo) - o.indexOf(z.tipo)); st.assegnate = false; contaSuperfici();
+};
+$("bSuperfici").onclick = async () => { if (!dopoElenco) st.attesi = sv.attesi = st.superfici.length > 1 ? st.superfici.length : 0; pronto = null; await db.save(); if (dopoElenco) assegna(daAssegna); else show("prepara"); };
+/** Una domanda per superficie, da quella che manca. fine: ci si arriva da "Ho finito", quindi dopo si va al controllo finale. */
+function assegna(fine = false) {
+  daAssegna = fine; if (!daAssegnare()) return assegnate();
+  const S = superfici(), i = S.findIndex((s) => !s.pezzi.length); if (i < 0) controllaSup(); else chiediSup(i);
+}
+function chiediSup(i) {
+  iSup = i; avvisato = ""; const s = st.superfici[i], n = quante(s.tipo); $("nAssegna").textContent = tr("Superficie {0} di {1}", i + 1, st.superfici.length); $("tAssegna").textContent = superfici()[i].nome;
+  $("pAssegna").textContent = tr("Tocca i fogli e i target che stanno qui sopra.") + (s.tipo === "gradino" && n > 1 ? ` ${tr("Conta i gradini dal basso: il primo è il più basso.")}` : "");
+  $("iAssegna").value = s.nome; $("iAssegna").placeholder = nomeSup(s); $("eAssegna").textContent = ""; pezziSup(); show("assegna");
+}
+function pezziSup() { const s = st.superfici[iSup]; $("lAssegna").innerHTML = presenti().map((l) => casella(l, s.pezzi.includes(l))).join(""); for (const b of $("lAssegna").children) b.classList.toggle("altrove", st.superfici.some((x) => x !== s && x.pezzi.includes(b.dataset.l))); }
+$("lAssegna").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return; const l = b.dataset.l, s = st.superfici[iSup], c = s.pezzi.includes(l);
+  for (const x of st.superfici) x.pezzi = x.pezzi.filter((q) => q !== l); if (!c) s.pezzi.push(l);        // un foglio sta su una superficie sola
+  s.pezzi.sort(C.byName); $("eAssegna").textContent = ""; pezziSup(); $("lAssegna").querySelector(`[data-l="${l}"]`).focus();
+};
+$("iAssegna").onchange = () => { const s = st.superfici[iSup]; s.nome = $("iAssegna").value.trim(); $("tAssegna").textContent = superfici()[iSup].nome; };
+async function prossimaSup() { st.superfici[iSup].nome = $("iAssegna").value.trim(); pronto = null; const g = db.save(); if (iSup + 1 < st.superfici.length) chiediSup(iSup + 1); else controllaSup(); await g; }      // subito: un doppio tocco non salta una domanda
+$("bAssegna").onclick = () => {
+  const p = superfici()[iSup].pezzi, k = p.join(); if (!p.length) { $("eAssegna").textContent = tr("Tocca almeno un foglio, oppure premi «Qui non c'è niente»."); return; }
+  const d = sv.discordi(p), t = !d && p.length < 3 && p.every(C.isTarget) ? tr("Con meno di tre target l'inclinazione non è sicura: se puoi, attaccane altri.") : d ? tr("{0} e {1} sembrano ad altezze diverse: sono proprio sulla stessa superficie?", C.label(d[0]), C.label(d[1])) : "";
+  if (t && avvisato !== k) { avvisato = k; $("eAssegna").textContent = `${t} ${tr("Se va bene così, premi ancora Avanti.")}`; return; }
+  prossimaSup();
+};
+$("bNiente").onclick = () => { st.superfici[iSup].pezzi = []; prossimaSup(); };
+$("bElencoSup").onclick = () => { st.superfici[iSup].nome = $("iAssegna").value.trim(); elencoSuperfici(true); };
+/** Dopo l'ultima domanda: superfici rimaste senza niente, poi fogli che non stanno su nessuna. */
+function controllaSup() {
+  const S = superfici(), no = S.filter((s) => !s.pezzi.length), fuori = presenti().filter((l) => !S.some((s) => s.pezzi.includes(l))); if (!no.length && !fuori.length) return assegnate();
+  const a = !!no.length; $("scoperte").dataset.caso = a ? "vuote" : "fuori"; $("tScoperte").textContent = a ? tr("Qui manca un foglio") : tr("Questi dove sono?");
+  voci($("lScoperte"), a ? no.map((s) => [s.nome, ""]) : [[fuori.map(C.label).join(", "), tr("Non stanno su nessuna delle superfici indicate.")]]);
+  $("pScoperte").textContent = a ? tr("Attaccane uno adesso, con una lettera non ancora usata, oppure tre target. Non toccare quelli già attaccati: ti chiederò solo le foto che servono.") : tr("Se hai dimenticato una superficie, aggiungila all'elenco.");
+  $("bScoperte").textContent = a ? tr("Attaccati: torno a fotografare") : tr("Aggiungi una superficie"); show("scoperte");
+}
+async function cercaScoperte() { const n = superfici().filter((s) => !s.pezzi.length).length; st.ancora = sv.ancora = true; st.attesi = sv.attesi = presenti().length + n; st.assegnate = false; st.tappa = "foto"; pronto = null; await db.save(); scattare(); }
+$("bScoperte").onclick = () => ($("scoperte").dataset.caso === "vuote" ? cercaScoperte() : elencoSuperfici(true)); $("bScoperteNo").onclick = () => assegnate();
+async function assegnate() { st.assegnate = true; if (st.tappa === "superfici") st.tappa = sv.done() ? dopoFogli() : "foto"; pronto = null; await db.save(); if (daAssegna) fineFoto(); else if (!oltre()) scattare(); }
+// ------------------------------------------------------------------ controllo della stampa, separato dalla ripresa
 /** Fasi: foto (tre foto a un foglio su un piano scuro: la carta A4 fa da riga), fatta (il risultato), assi (due misure sul foglio), segni (lo stesso, tra i segni negli angoli dei fogli senza assi), tessera (senza riga), tacca (dove arriva la tessera), storta (non e' al 100%). */
 let fase = "foto", metro = "assi", pronta = null;
-const prepara = () => (!calibra() && !st.stampa && !st.n ? controllaStampa("foto") : preparati());
-/** "Prima di scattare", con l'obiettivo che si usera'. */
-const preparati = () => show("prepara");
+/** Il controllo e' una fase a se': si fa una volta, prima di attaccare i fogli, e vale per tutte le barche fotografate con quella stampa. */
+let daDove = "inizio";
+const controllo = () => { try { const s = JSON.parse(ricordo("stampa")); return s && s.esito && s.quando ? s : null; } catch { return null; } };
+async function segna(s) { s.quando = new Date().toISOString(); try { localStorage.setItem("stampa", JSON.stringify(s)); } catch { /* vale solo per il lavoro aperto */ } if (daDove === "prepara") { st.stampa = s; await db.save(); } }
+const lasciaStampa = () => (daDove === "prepara" ? show("prepara") : casa());
+const scarto = (s) => num(s.lungo ? 100 * Math.max(...["assi", "segni"].map((k) => C.FOGLIO[k]).filter((q) => Math.abs(s.corto / q[1] - s.lungo / q[0]) < 0.012).map((q) => Math.max(Math.abs(s.lungo / q[0] - 1), Math.abs(s.corto / q[1] - 1)))) : s.mm ? Math.abs(s.mm - 100) : 0, 1);
+function esitoControllo(s) {
+  if (!s) return tr("Prima di attaccarli controlla che siano stampati in misura. Bastano tre foto a un foglio, una volta sola.");
+  const g = s.quando ? new Date(s.quando).toLocaleDateString(Lingue.codice, { day: "numeric", month: "long" }) : "";
+  if (!g) return s.esito === "ok" ? tr("Già controllati: stampa al 100%.") : tr("Non controllati.");
+  return s.esito === "ok" ? tr("Controllati il {0}: stampa al 100%.", g) : s.esito === "corretta" ? tr("Controllati il {0}: differenza di {1}%, la correggo io.", g, scarto(s)) : tr("Controllati il {0}: la stampa è fuori misura. Se puoi, ristampa al 100%.", g);
+}
+function rigaPrepara() {
+  if (calibra()) return; if (!st.stampa && controllo()) { st.stampa = controllo(); db.save(); }
+  $("nStampaPrepara").textContent = st.stampa ? esitoControllo(st.stampa) : tr("Non ancora controllati. Puoi farlo adesso con un foglio di scorta; altrimenti alla fine ti chiedo due misure col metro."); $("bStampaPrepara").hidden = scalaSicura();
+}
+$("bControllo").onclick = () => { daDove = "inizio"; controllaStampa("foto"); }; $("bStampaPrepara").onclick = () => { daDove = "prepara"; controllaStampa("foto"); };
 function controllaStampa(f) {
   carta = null; if (f === "foto" || f === "fatta") return stampaFoto(f);
   fase = f; const mis = f === "assi" || f === "segni", storta = f === "storta", tessera = f === "tessera" || f === "tacca"; if (mis) metro = f; const [L, K] = C.FOGLIO[metro];
@@ -756,17 +853,18 @@ function controllaStampa(f) {
   $("bStampaSenza").hidden = storta || f === "tacca"; $("bStampaSenza").textContent = f === "tessera" ? tr("Non posso controllare adesso") : tr("Non ho una riga"); show("stampa"); if (f === "tacca") $("iTacca").focus();
 }
 function stampaFoto(f) {
-  fase = f; const ok = f === "fatta", s = st.stampa || {}; $("tStampa").textContent = ok ? tr("Stampa controllata") : tr("Controlla la stampa"); $("dStampa").innerHTML = ok ? "" : disegnoCarta();
+  fase = f; const ok = f === "fatta", s = pronta || {}; $("tStampa").textContent = ok ? tr("Stampa controllata") : tr("Controlla la stampa"); $("dStampa").innerHTML = ok ? "" : disegnoCarta();
   $("pStampa").textContent = !ok ? tr("Appoggia un foglio ben disteso su un piano che non sia bianco: un tavolo scuro o il pavimento. Poi fagli tre foto dall'alto, da circa un metro.")
-    : s.esito === "ok" ? tr("I fogli sono stampati al 100%: si può cominciare.") : tr("La stampa differisce di {0}%: la correggo io, non serve ristampare.", num(100 * Math.max(Math.abs(s.lungo / C.FOGLIO.assi[0] - 1), Math.abs(s.corto / C.FOGLIO.assi[1] - 1)), 1));
+    : s.esito === "ok" ? tr("I fogli sono stampati al 100%: si può cominciare.") : tr("La stampa differisce di {0}%: la correggo io, non serve ristampare.", scarto(s));
   $("nStampa").textContent = ok ? tr("Vale per i fogli stampati insieme a questo. Se ne hai stampati altri in un altro momento, controlla anche quelli.") : tr("Il foglio A4 fa da riga: non serve misurare niente. Se la carta si arriccia, metti una moneta su ogni angolo.");
-  $("lLungo").hidden = $("lCorto").hidden = $("lTacca").hidden = true; $("eStampa").textContent = ""; $("bStampaSi").textContent = ok ? tr("Avanti") : tr("Apri la fotocamera");
+  $("lLungo").hidden = $("lCorto").hidden = $("lTacca").hidden = true; $("eStampa").textContent = ""; $("bStampaSi").textContent = ok ? tr("Fatto") : tr("Apri la fotocamera");
   $("bStampaNo").hidden = false; $("bStampaNo").className = ok ? "testo" : ""; $("bStampaNo").textContent = ok ? tr("Controlla un altro foglio") : tr("Usa l'app Fotocamera"); $("bStampaSenza").hidden = ok; $("bStampaSenza").textContent = tr("Preferisco misurare con una riga"); show("stampa");
 }
-async function stampata(s) { st.stampa = s; await db.save(); preparati(); }
+/** Misurata con la riga: stesso riepilogo delle foto, tranne quando la stampa resta fuori misura. */
+async function stampata(s) { pronta = s; if (s.esito === "non controllata") return lasciaStampa(); await segna(s); if (/^(ok|corretta)$/.test(s.esito) && s.lungo) controllaStampa("fatta"); else lasciaStampa(); }
 $("bStampaSi").onclick = async () => {
-  if (fase === "foto") { carta = []; return apriViva(); } if (fase === "fatta") return preparati();
-  if (fase === "storta") { try { localStorage.setItem("ristampa", JSON.stringify({ barca: st.barca, modello: st.modello, anno: st.anno })); } catch { /* li riscrive */ } return casa(); }                                                      // al ritorno la domanda si ripete
+  if (fase === "foto") { carta = []; return apriViva(); } if (fase === "fatta") return lasciaStampa();
+  if (fase === "storta") { try { localStorage.removeItem("stampa"); } catch { /* niente */ } return lasciaStampa(); }      // il controllo si rifa' sui fogli nuovi
   if (fase === "tessera") return stampata({ esito: "ok", metodo: "tessera", mm: 100 });
   const v = (i) => parseFloat($(i).value.replace(",", ".")), s = fase === "tacca" ? C.conTessera(v("iTacca")) : C.stampa(fase, v("iLungo"), v("iCorto"));
   if (s.errore) { $("eStampa").textContent = s.errore === "discordi" ? tr("Le due misure non vanno d'accordo tra loro: ricontrollale tutte e due.") : tr("I numeri non tornano: scrivi i millimetri, per esempio {0}.", fase === "tacca" ? "85,5" : num(C.FOGLIO[fase][0] + 0.5, 1)); return; }
@@ -798,6 +896,7 @@ document.querySelectorAll(".avanti").forEach((b) => { b.onclick = () => (carta ?
 document.querySelector(".esci").onclick = () => uscita();
 const altre = async () => {
   if (calibra()) { st.tappa = "foto"; sv.skips = st.salti = {}; pronto = null; await db.save(); if (sv.done()) return fine(); return scattare(); }
+  if (st.assegnate && superfici().length > 1 && superfici().some((s) => !s.pezzi.length)) return cercaScoperte();
   st.tappa = sv.complete() ? (st.bordo < BORDI.length ? "bordo" : "foto") : "foto"; if (sv.complete() && st.bordo >= BORDI.length) { st.bordo = 0; st.tappa = "bordo"; } sv.skips = st.salti = {}; pronto = null; await db.save(); scattare(); };
 $("bTorna").onclick = altre; $("bAncora").onclick = altre; $("bComunque").onclick = () => misure(); $("bMetro").onclick = () => misure(true);
 $("bCancella").onclick = () => cancella(st);
