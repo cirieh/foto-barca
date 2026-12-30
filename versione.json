@@ -1,14 +1,14 @@
 {
- "versione": "0.16.2",
- "codice": 20,
- "file": "Foto_barca_0.16.2.apk",
- "sha256": "e980295680684101a1542d39d9441d6ee48959b95a651e7e7f5cd9af94b67d0e",
- "byte": 177511,
+ "versione": "0.17.0",
+ "codice": 21,
+ "file": "Foto_barca_0.17.0.apk",
+ "sha256": "882c4cc8cc0f6ff72f62f6b41fca47c9da6f31ffcbc4c4116af80d947f6151c1",
+ "byte": 189799,
  "novita": {
-  "it": "Gradini: il disegno mostra quale indicare, dal più basso, e l'app corregge se li hai contati dall'alto.",
-  "en": "Steps: a drawing shows which one to choose, from the lowest, and the app fixes it if you counted from the top.",
-  "fr": "Marches : un dessin montre laquelle indiquer, à partir de la plus basse, et l'application corrige si vous avez compté depuis le haut.",
-  "de": "Stufen: Eine Zeichnung zeigt, welche gemeint ist, von der untersten an, und die App korrigiert, wenn von oben gezählt wurde.",
-  "es": "Escalones: un dibujo muestra cuál indicar, desde el más bajo, y la app lo corrige si has contado desde arriba."
+  "it": "Una guida illustrata in nove passi, e i fogli da stampare da aprire o mandare al computer.",
+  "en": "An illustrated guide in nine steps, and the sheets to print, to open or send to a computer.",
+  "fr": "Un guide illustré en neuf étapes, et les feuilles à imprimer, à ouvrir ou à envoyer à l'ordinateur.",
+  "de": "Eine bebilderte Anleitung in neun Schritten und die Blätter zum Drucken, zum Öffnen oder Senden an den Computer.",
+  "es": "Una guía ilustrada en nueve pasos y las hojas para imprimir, para abrir o enviar al ordenador."
  }
 }

@@ -26,6 +26,7 @@
   <h1 id="saluto">Fotografa la barca</h1>
   <p id="pInizio">Il telefono ti dice dove metterti e scatta da solo quando sei fermo. Alla fine controlla che non manchi niente.</p>
   <p class="nota">Le foto restano salvate sul telefono anche se chiudi tutto. Escono solo quando le mandi tu.</p>
+  <div id="aiuto"><h2>È la prima volta?</h2><p>La guida spiega tutto in nove passi, dai fogli da stampare all'invio delle foto.</p><div class="coppia"><button id="bManuale">Leggi la guida</button><button id="bPdf">Fogli da stampare</button></div></div>
   <div id="controllo"><h2>Fogli stampati</h2><p id="nControllo"></p><button id="bControllo">Controlla la stampa</button></div>
   <div id="lavori" hidden><h2>I tuoi lavori</h2><ul id="lLavori"></ul><p class="nota" id="nLavori"></p></div>
   <div class="fondo"><button class="si" id="bInizia">Comincia</button><button id="bScopo" hidden>Calibra questo telefono</button></div>
@@ -67,6 +68,7 @@
     <li><b>Almeno un foglio su ogni superficie</b>Ogni foglio con una lettera diversa.</li>
     <li><b>Se il foglio non ci sta: tre target piccoli</b>Non in fila, lontani tra loro.</li>
   </ul>
+  <button class="testo" id="bPdfSup">Fogli da stampare</button>
   <div class="fondo"><p class="nota" id="nSuperfici" role="status"></p><button class="si" id="bSuperfici">Avanti</button></div>
 </section>
 
@@ -104,7 +106,7 @@
   <div id="stampaPrepara" data-per="barca"><h2>Fogli stampati</h2><p id="nStampaPrepara"></p><button class="testo" id="bStampaPrepara">Controlla la stampa</button></div>
   <div id="obiettivo"><h2>Obiettivo</h2><p id="nObiettivo"></p><div id="lObiettivo" role="radiogroup" aria-label="Obiettivo" hidden></div><button class="testo" id="bObiettivo">Vedi gli obiettivi del telefono</button></div>
   <p class="avviso" data-per="barca">Guarda dove metti i piedi: fermati, poi guarda lo schermo.</p>
-  <div class="fondo"><p class="nota" id="eCamera" role="alert" hidden></p><button class="si" id="bCamera">Apri la fotocamera</button><button class="testo" id="bNativa">La fotocamera non si apre?</button><button class="testo" id="bGuida" data-per="calibra" hidden>Rivedi la guida</button><button class="testo dopo">Continua più tardi</button></div>
+  <div class="fondo"><p class="nota" id="eCamera" role="alert" hidden></p><button class="si" id="bCamera">Apri la fotocamera</button><button class="testo" id="bNativa">La fotocamera non si apre?</button><button class="testo" id="bGuida" data-per="calibra" hidden>Rivedi la guida</button><button class="testo" id="bComeFoto" data-per="barca">Come si fanno le foto</button><button class="testo dopo">Continua più tardi</button></div>
 </section>
 
 <section id="camera" hidden>
@@ -180,6 +182,29 @@
   <div id="dGuida" aria-hidden="true"></div>
   <ul class="punti" id="pGuida"></ul>
   <div class="fondo"><button class="si" id="bGuidaAvanti">Avanti</button><div class="coppia"><button id="bGuidaIndietro">Indietro</button><button id="bGuidaSalta">Salta la guida</button></div></div>
+</section>
+
+<section class="schermo" id="indice" hidden>
+  <h1>Guida</h1>
+  <p>Si legge anche senza Internet.</p>
+  <ol class="indice" id="lIndice"></ol>
+  <div class="fondo"><button id="bIndiceChiudi">Chiudi</button></div>
+</section>
+
+<section class="schermo" id="manuale" hidden>
+  <p class="nota" id="nManuale"></p>
+  <h1 id="tManuale"></h1>
+  <div id="dManuale" aria-hidden="true"></div>
+  <ul class="punti" id="pManuale"></ul>
+  <button id="bManualePdf" hidden>Fogli da stampare</button>
+  <div class="fondo"><button class="si" id="bManualeAvanti"></button><div class="coppia"><button id="bManualeIndietro">Indietro</button><button id="bManualeIndice">Tutti gli argomenti</button></div></div>
+</section>
+
+<section class="schermo" id="pdf" hidden>
+  <h1>Fogli da stampare</h1>
+  <p>Stampali al 100%, su carta opaca. Mai «Adatta alla pagina»: le misure verrebbero sbagliate.</p>
+  <ul class="pdf" id="lPdf"></ul>
+  <div class="fondo"><p class="nota" id="ePdf" role="status">Per aprirli serve Internet.</p><button class="si" id="bPdfManda">Manda i link al computer</button><button id="bPdfChiudi">Indietro</button></div>
 </section>
 
 <section class="schermo" id="foto" hidden>

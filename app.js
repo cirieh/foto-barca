@@ -1,9 +1,9 @@
 /* Ripresa guidata: schermate, fotocamera, archivio sul telefono, invio. La logica e' in core.js. */
 "use strict";
 {
-const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.16.2", tr = Lingue.tr;
+const $ = (id) => document.getElementById(id), C = Core, VERSIONE = "0.17.0", tr = Lingue.tr;
 const ponte = window.Ponte || null;                // presente solo nell'app Android (android/): permessi, schermo, salvataggio e invio
-const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati", "superfici", "assegna", "scoperte"];
+const SCHERMI = ["inizio", "fogli", "stampa", "prepara", "camera", "nativa", "mosso", "manca", "misure", "fine", "foto", "scheda", "guida", "trovati", "superfici", "assegna", "scoperte", "indice", "manuale", "pdf"];
 const BORDI = [["prua", "Vai a prua (davanti)"], ["dritta", "Vai sul lato destro"], ["poppa", "Vai a poppa (dietro)"], ["sinistra", "Vai sul lato sinistro"]];
 const PER_BORDO = 2, LATO_VIVO = 1280, LATO_FOTO = 1600, FERMO_MS = 450;
 const OBIETTIVO = {
@@ -592,7 +592,7 @@ const uscita = () => (carta ? controllaStampa("foto") : show("prepara"));
 /** Tasto Indietro di Android: vero se la pagina ha gestito da sola il ritorno. */
 window.indietro = () => {
   const s = SCHERMI.find((x) => !$(x).hidden);
-  if (s === "scheda") mostraFoto(); else if (s === "foto") daFoto(); else if (s === "camera" && !$("passo").hidden) $("bPasso").click(); else if (s === "guida") { if (pagina) guida(pagina - 1); else show("prepara"); } else if (s === "camera" || s === "nativa") uscita(); else if (s === "prepara") { if (calibra() && $("lTel").hidden) casa(); else if (!calibra() && st.superfici) elencoSuperfici(); else { modulo(); show("fogli"); } }
+  if (s === "pdf") chiudiPdf(); else if (s === "manuale") indice(); else if (s === "indice") torna(); else if (s === "scheda") mostraFoto(); else if (s === "foto") daFoto(); else if (s === "camera" && !$("passo").hidden) $("bPasso").click(); else if (s === "guida") { if (pagina) guida(pagina - 1); else show("prepara"); } else if (s === "camera" || s === "nativa") uscita(); else if (s === "prepara") { if (calibra() && $("lTel").hidden) casa(); else if (!calibra() && st.superfici) elencoSuperfici(); else { modulo(); show("fogli"); } }
   else if (s === "superfici") { if (dopoElenco) assegna(daAssegna); else { modulo(); show("fogli"); } } else if (s === "assegna") { if (iSup) chiediSup(iSup - 1); else show("prepara"); } else if (s === "scoperte") chiediSup(st.superfici.length - 1);
   else if (s === "stampa") { if (fase === "foto" || fase === "fatta") lasciaStampa(); else controllaStampa(fase === "assi" ? "foto" : fase === "tacca" ? "tessera" : fase === "storta" && pronta.metodo === "tessera" ? "tacca" : fase === "storta" ? (pronta.metodo === "foto" ? "foto" : metro) : "assi"); } else if (s === "fogli" || s === "misure" || s === "fine" || s === "manca") casa(); else if (s === "trovati") show("prepara"); else if (s === "mosso") $("bFermo").click(); else return false;
   return true;
@@ -653,6 +653,66 @@ function guida(k = 0) {
   $("pGuida").replaceChildren(...g.p.map((x) => { const l = document.createElement("li"); l.textContent = tr(x); return l; })); $("bGuidaAvanti").textContent = k < GUIDA.length - 1 ? tr("Avanti") : tr("Ho capito, si comincia"); $("bGuidaIndietro").disabled = !k; $("bGuidaSalta").hidden = k === GUIDA.length - 1;
 }
 $("bGuidaAvanti").onclick = () => (pagina < GUIDA.length - 1 ? guida(pagina + 1) : show("prepara")); $("bGuidaIndietro").onclick = () => guida(Math.max(0, pagina - 1)); $("bGuidaSalta").onclick = () => show("prepara"); $("bGuida").onclick = () => guida();
+
+// ------------------------------------------------------------------ guida per il cliente e fogli da stampare
+const DIS = (d) => `<svg viewBox="0 0 320 170" aria-hidden="true">${d}</svg>`;
+const foglio = (x, y, l, k = 1, r = 0) => `<g transform="translate(${x} ${y}) rotate(${r}) scale(${k})"><path d="M-21-30H21V30H-21Z" fill="#fff" stroke="#0b1f24" stroke-width="2.5"/><path d="M-15-12h11v11h-11zM4-12h11v11H4zM-15 4h11v11h-11zM4 4h11v11H4z" fill="#0b1f24"/><text y="-16" text-anchor="middle" font-size="12" font-weight="800" fill="#0b1f24">${l}</text></g>`;
+const telefono = (x, y, r = 0, k = 1) => `<g transform="translate(${x} ${y}) rotate(${r}) scale(${k})"><rect x="-32" y="-17" width="64" height="34" rx="6" fill="#005c69" stroke="#0b1f24" stroke-width="2.5"/><rect x="-25" y="-12" width="50" height="24" rx="2" fill="#e3f0f1"/></g>`;
+const coperta = `<path d="M10 30Q10 16 26 15Q200 4 310 85Q200 166 26 155Q10 154 10 140Z" fill="#e3f0f1" stroke="#005c69" stroke-width="5"/>`, rosso = (d, w = 5) => `<path d="${d}" fill="none" stroke="#d93a0b" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const si = (x, y) => `<circle cx="${x}" cy="${y}" r="15" fill="#1d7a46"/><path d="M${x - 7} ${y}l5 6 9-11" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`, mai = (x, y) => `<circle cx="${x}" cy="${y}" r="15" fill="#b42e07"/><path d="M${x - 6} ${y - 6}l12 12M${x + 6} ${y - 6}l-12 12" stroke="#fff" stroke-width="4" stroke-linecap="round"/>`;
+/** I capitoli. I testi stanno dentro tr() perche' si traducano come gli altri; i nomi tra virgolette sono quelli dei pulsanti. */
+const MANUALE = [
+  { t: () => tr("Che cosa ti serve"), d: telefono(65, 85, 0, 1.4) + foglio(160, 85, "A", 1.5) + `<circle cx="258" cy="85" r="36" fill="#ffd84a" stroke="#0b1f24" stroke-width="3"/><circle cx="258" cy="85" r="13" fill="#fff" stroke="#0b1f24" stroke-width="3"/><path d="M258 121H312V108H286" fill="#ffd84a" stroke="#0b1f24" stroke-width="3"/>`,
+    p: () => [tr("Il telefono carico, con spazio libero in memoria e l'obiettivo pulito."), tr("I fogli con i codici, stampati su carta A4 opaca."), tr("Nastro adesivo che non lascia segni, e un metro."), tr("La barca libera da cime, cuscini e borse. Meglio se tutta all'ombra.")] },
+  { t: () => tr("Stampa i fogli"), pdf: true, d: foglio(80, 78, "A", 1.7) + `<text x="80" y="160" text-anchor="middle" font-size="20" font-weight="800" fill="#1d7a46">100%</text>` + si(128, 34) + `<path d="M187 27H273V129H187Z" fill="none" stroke="#9aa9ad" stroke-width="2.5" stroke-dasharray="6 5"/>` + foglio(230, 78, "A", 1.25) + mai(284, 34),
+    p: () => [tr("Apri i PDF qui sotto, oppure manda i link al computer."), tr("Stampa al 100%, cioè «Dimensioni effettive». Mai «Adatta alla pagina»."), tr("La prima pagina contiene solo istruzioni. Ogni lettera va stampata una volta sola: due fogli uguali confondono il rilievo.")] },
+  { t: () => tr("Controlla la stampa"), d: `<path d="M20 130H300L270 162H50Z" fill="#c9a27a" stroke="#0b1f24" stroke-width="2.5"/><path d="M130 136H190L196 154H124Z" fill="#fff" stroke="#0b1f24" stroke-width="2.5"/>` + telefono(160, 42) + telefono(75, 58, -22, 0.8) + telefono(245, 58, 22, 0.8) + rosso("M160 66V126M90 78L138 128M230 78L182 128", 3),
+    p: () => [tr("Nella prima schermata premi «{0}».", tr("Controlla la stampa")), tr("Appoggia un foglio su un piano non bianco e fai tre foto dall'alto: l'app vede se la stampante ha cambiato le misure."), tr("Si fa una volta per ogni stampa, prima di attaccare i fogli.")] },
+  { t: () => tr("Attacca i fogli"), d: coperta + foglio(52, 50, "A", 0.75, 8) + foglio(58, 122, "B", 0.75, -10) + foglio(140, 84, "C", 0.75, 90) + foglio(196, 56, "D", 0.65, 20) + foglio(196, 114, "E", 0.65, -20) + foglio(256, 85, "F", 0.6, 90),
+    p: () => [tr("Ben piatti, col nastro su tutti e quattro gli angoli: se un foglio si solleva, la misura è sbagliata."), tr("Coprono tutta la zona, fino ai bordi, abbastanza vicini da vederne almeno due in ogni foto."), tr("Dove un foglio non ci sta metti tre target piccoli, non in fila."), tr("Da qui in poi non si toccano più, fino alla nostra conferma.")] },
+  { t: () => tr("Gradini e panche"), d: `<path d="M20 160V125H110V90H200V55H300V160Z" fill="#e3f0f1" stroke="#0b1f24" stroke-width="3" stroke-linejoin="round"/>` + rosso("M24 125H106M114 90H196M204 55H296", 7) + [[65, 112, 1], [155, 77, 2], [250, 42, 3]].map(([x, y, n]) => `<text x="${x}" y="${y}" text-anchor="middle" font-size="24" font-weight="800" fill="#b42e07">${n}</text>`).join(""),
+    p: () => [tr("Ogni superficie da rivestire vuole il suo foglio, anche il gradino più piccolo."), tr("Prima delle foto dici quante sono. Dopo le foto dici quale foglio sta su ognuna."), tr("I gradini si contano dal basso: il numero 1 è il più basso.")] },
+  { t: () => tr("Fai le foto"), d: foglio(130, 100, "A", 0.9, 90) + foglio(192, 100, "B", 0.9, 90) + telefono(160, 26, 0, 0.8) + telefono(42, 92, -62, 0.8) + telefono(278, 92, 62, 0.8) + telefono(160, 154, 0, 0.8) + rosso("M118 30Q62 38 50 60M202 30Q258 38 270 60M50 124Q64 146 118 152M270 124Q256 146 202 152", 3),
+    p: () => [tr("Tieni il telefono in orizzontale e segui le indicazioni: quando sei fermo la foto parte da sola."), tr("Riprendi ogni foglio da quattro lati, col telefono inclinato. Guardando sempre dritto dall'alto, le altezze vengono sbagliate."), tr("Non fermarti alle prime foto: continua finché l'app non chiede più niente."), tr("Fermati prima di guardare lo schermo, e non camminare all'indietro.")] },
+  { t: () => tr("Luce e flash"), d: telefono(90, 85, 0, 1.6) + `<circle cx="172" cy="85" r="9" fill="#ffd84a" stroke="#0b1f24" stroke-width="2.5"/><path d="M186 78L300 30V140L186 92Z" fill="#ffd84a" fill-opacity=".45"/>` + foglio(262, 85, "A", 1.1),
+    p: () => [tr("Al chiuso o con poca luce accendi il flash, col pulsante dentro la fotocamera."), tr("Se i fogli o la coperta fanno riflesso, spegnilo."), tr("Se il pulsante non c'è, su questo telefono non si può usare: le foto vanno bene lo stesso.")] },
+  { t: () => tr("Se qualcosa va storto"), d: `<path d="M20 20H300V150H20Z" fill="#e3f0f1" stroke="#005c69" stroke-width="4"/><path d="M75 55H117V115H75Z" fill="none" stroke="#9aa9ad" stroke-width="2.5" stroke-dasharray="6 5"/>` + foglio(195, 88, "C", 1, 24) + rosso("M124 85H158M148 75L159 85L148 95", 4),
+    p: () => [tr("Un foglio si è spostato: lascialo dov'è e premi «{0}».", tr("Ho urtato un foglio")), tr("Non puoi raggiungere un punto: premi «{0}».", tr("Qui non posso")), tr("Devi smettere: chiudi pure. Le foto restano, e il lavoro si riprende dalla prima schermata.")] },
+  { t: () => tr("Manda le foto"), d: telefono(80, 85, 0, 1.6) + rosso("M150 85H205M192 72L206 85L192 98", 6) + `<path d="M228 40H278L300 62V130H228Z" fill="#fff" stroke="#0b1f24" stroke-width="3" stroke-linejoin="round"/><path d="M278 40V62H300" fill="none" stroke="#0b1f24" stroke-width="3"/><text x="264" y="103" text-anchor="middle" font-size="22" font-weight="800" fill="#005c69">ZIP</text>`,
+    p: () => [tr("Alla fine premi «{0}» e aspetta che l'invio finisca.", tr("Manda le foto")), tr("Con WhatsApp manda il file come documento, non come foto."), tr("Lascia i fogli attaccati finché non ti confermiamo che va tutto bene.")] },
+];
+let capitolo = 0, origine = "inizio", primaPdf = "inizio";
+const adesso = () => SCHERMI.find((x) => !$(x).hidden) || "inizio", torna = () => (origine === "inizio" ? casa() : show(origine));
+function indice() {
+  $("lIndice").replaceChildren(...MANUALE.map((c, i) => { const l = document.createElement("li"), b = document.createElement("button"), n = document.createElement("b"); b.type = "button"; n.textContent = i + 1; b.append(n, c.t()); b.onclick = () => manuale(i); l.append(b); return l; })); show("indice");
+}
+function manuale(i) {
+  capitolo = i; const c = MANUALE[i], fine = i === MANUALE.length - 1; $("nManuale").textContent = tr("Guida, {0} di {1}", i + 1, MANUALE.length); $("tManuale").textContent = c.t(); $("dManuale").innerHTML = DIS(c.d);
+  $("pManuale").replaceChildren(...c.p().map((x) => { const l = document.createElement("li"); l.textContent = x; return l; })); $("bManualePdf").hidden = !c.pdf; $("bManualeAvanti").textContent = fine ? tr("Fine") : tr("Avanti"); $("bManualeIndietro").disabled = !i; show("manuale");
+}
+$("bManuale").onclick = () => { origine = "inizio"; indice(); }; $("bComeFoto").onclick = () => { origine = "prepara"; manuale(5); }; $("bIndiceChiudi").onclick = () => torna(); $("bManualeIndice").onclick = () => indice();
+$("bManualeAvanti").onclick = () => (capitolo < MANUALE.length - 1 ? manuale(capitolo + 1) : torna()); $("bManualeIndietro").onclick = () => manuale(Math.max(0, capitolo - 1));
+/** PDF nel deposito pubblico, cartella pdf (li copia android/pubblica.py). Stessi nomi di programma/target_stampa. */
+const PDF = [
+  ["1-FogliSet_A-R_ArUco.pdf", () => tr("Fogli A-R"), () => tr("18 fogli A4, uno per lettera. Servono sempre.")],
+  ["3-TargetPiccoli_ArUco.pdf", () => tr("Target piccoli"), () => tr("Da ritagliare. Per gradini stretti e angoli: almeno tre per superficie.")],
+  ["2-TargetSingoli_ArUco.pdf", () => tr("Target singoli"), () => tr("Più grandi, da 6 a 15 cm. Dove il foglio A4 non ci sta ma c'è un po' di spazio.")],
+  ["4-Calibrazione_ChArUco_A3.pdf", () => tr("Calibrazione, A3"), () => tr("Solo se ti abbiamo chiesto di calibrare il telefono.")],
+  ["4-Calibrazione_ChArUco_A4.pdf", () => tr("Calibrazione, A4"), () => tr("Come sopra, se non puoi stampare in A3.")],
+];
+const SITO = "https://raw.githubusercontent.com/cirieh/foto-barca/main/";
+const dovePdf = (f) => (ponte || !/^https:/.test(location.protocol) ? SITO : new URL(".", location.href).href) + `pdf/${f}`;
+function mostraPdf() {
+  primaPdf = adesso(); $("ePdf").textContent = tr("Per aprirli serve Internet.");
+  $("lPdf").replaceChildren(...PDF.map(([f, t, d]) => { const l = document.createElement("li"), b = document.createElement("b"), s = document.createElement("span"), a = document.createElement("a"); b.textContent = t(); s.textContent = d(); a.textContent = tr("Apri"); a.setAttribute("aria-label", `${tr("Apri")} ${t()}`); a.href = dovePdf(f); a.target = "_blank"; a.rel = "noopener"; a.onclick = (e) => { if (!ponte) return; e.preventDefault(); $("ePdf").textContent = ponte.apriPdf(f) ? tr("Il PDF si apre nel browser, o finisce tra i file scaricati.") : tr("Non riesco ad aprirlo: manda i link al computer."); }; l.append(b, s, a); return l; })); show("pdf");
+}
+const chiudiPdf = () => (primaPdf === "inizio" ? casa() : show(primaPdf));
+for (const b of ["bPdf", "bPdfSup", "bManualePdf"]) $(b).onclick = mostraPdf; $("bPdfChiudi").onclick = () => chiudiPdf();
+$("bPdfManda").onclick = async () => {
+  const testo = [tr("Fogli da stampare al 100%, senza «Adatta alla pagina»:"), ...PDF.map(([f, t]) => `${t()}: ${dovePdf(f)}`)].join("\n");
+  if (ponte) return ponte.mandaLink(testo, tr("Manda i link al computer"));
+  try { if (navigator.share) return await navigator.share({ text: testo }); await navigator.clipboard.writeText(testo); $("ePdf").textContent = tr("Link copiati: incollali in un messaggio o in una email."); } catch (e) { if (e.name !== "AbortError") $("ePdf").textContent = tr("Non riesco a mandarli: apri i PDF da qui."); }
+};
 
 // ------------------------------------------------------------------ dettagli delle foto
 const num = (v, d = 0) => v.toLocaleString(Lingue.codice, { maximumFractionDigits: d }), misura = (w, h) => `${w} × ${h}`;
